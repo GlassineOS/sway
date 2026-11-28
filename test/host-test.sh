@@ -15,13 +15,13 @@
 # HEAP=1 (with GLES=1): sway's render targets from the host's system dma-heap
 # (our wlroots 0006, GLASSINE_EPD_HEAP=1; /dev/dma_heap/system into the container,
 # whose root may open it): the cached-memory path of
-# INGEST=cpu|gpu|check (with EPDD=1 GLES=1): glassine-epdd-desktop's ingest (default check)
+# INGEST=cpu (with EPDD=1 GLES=1): glassine-epdd-desktop's ingest (default cpu, its only one)
 # GREY=1 (with GLES=1): the grey output (R8 in panel order,
 # our wlroots' luma shaders); GREY_TR=0..7 overrides its transform
 # GLES=1: sway renders with GLES (WLR_RENDERER=gles2) on the host's render
 # node (/dev/dri/renderD128 into the container, Mesa's drivers): GBM dma-bufs
-# go to glassine-epdd-desktop; with EPDD=1 glassine-epdd-desktop runs ingest=check (GPU
-# ingest against the CPU, every frame) and the log has the "ingest" line
+# go to glassine-epdd-desktop; with EPDD=1 glassine-epdd-desktop runs ingest=cpu (it reads
+# the dma-bufs on the CPU) and the log has the "ingest" line
 # APK: extra Alpine packages for CMD (e.g. wayland-utils mesa-demos)
 # INKDEMO=1: builds sway/glassine-ink-demo (run it from CMD); without EPDD a FIFO
 # reader logs sway's ink messages to ink-fifo.log, brush files in OUT/glassine-ink
@@ -83,7 +83,7 @@ if [ -n "$EPDD" ]; then
     gcc -O2 -Wall -o /tmp/glassine-epdd-desktop /src/glassine-epdd-desktop.c /src/epd-wl.c /src/epd-ingest.c /src/epd-policy.c /src/epd-motion.c /src/epd-engine.c /src/epd-comp.c /src/epd-brush.c \
         /src/test/epd-stream-stub.c -lX11 -lXext -lXdamage -lXfixes -lXi -lXcomposite -lEGL -lm -lpthread
     [ -z "$INK" ] || { mkdir -p /etc/glassine; echo "foot mode=auto touch=auto ink=on brush=4-10^2 eraser=30" > /etc/glassine/eink.conf; }    # INK=1: foot is an ink app (the ink areas)
-    GLASSINE_EPDD=${GLES:+ingest=${INGEST:-check}} GLASSINE_EPDD_SRC=wl GLASSINE_EPD_SOCK=$S STUB_OUT=/out /tmp/glassine-epdd-desktop -v > /out/epdd.log 2>&1 &
+    GLASSINE_EPDD=${GLES:+ingest=${INGEST:-cpu}} GLASSINE_EPDD_SRC=wl GLASSINE_EPD_SOCK=$S STUB_OUT=/out /tmp/glassine-epdd-desktop -v > /out/epdd.log 2>&1 &
     sleep 0.5
 else
     /tmp/sink -s $S -d $DELAY -o /out > /out/sink.log 2>&1 &
