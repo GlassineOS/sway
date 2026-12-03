@@ -64,11 +64,13 @@
 #include <pixman.h>
 #include <drm_fourcc.h>
 #include <wlr/backend/interface.h>
+#include <wlr/render/dmabuf.h>
 #include <wlr/render/drm_format_set.h>
 #include <wlr/render/gles2.h>
 #include <wlr/render/pass.h>
 #include <wlr/render/swapchain.h>
 #include <wlr/render/wlr_renderer.h>
+#include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/interfaces/wlr_output.h>
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_damage_ring.h>
@@ -133,6 +135,10 @@ struct epd_backend {
         struct wlr_buffer *src;         /* sway's last committed buffer, held */
         bool failed;                    /* (logged once) */
     } lut;
+    struct {                            /* the pack pass: 4 pixels a fragment (GLASSINE_EPD_PACK=0: off) */
+        bool on, failed;
+        struct wl_list views;           /* pack_view.link */
+    } pack;
     struct {                            /* the dead band (GLASSINE_EPD_CAP_BAND; lut.on only) */
         int t;                          /* 0: off */
         int quiet_ms;
@@ -413,6 +419,127 @@ static void band_accept(struct epd_backend *be, struct wlr_buffer *b)
     be->band.acc = b;
 }
 
+/* ---- the pack pass ---------------------------------------------------------------------
+ * The table pass reads and writes R8 buffers, a byte a fragment. A LINEAR R8 buffer whose
+ * width and stride are multiples of 4 is also an ABGR8888 buffer of a quarter of the
+ * width (bytes 0..3 = R, G, B, A = four neighbouring pixels): the pass then runs on those
+ * views (wlroots 0011, grey 5), four bytes a fragment, each through the table and the
+ * band exactly as the plain pass does. The damage is widened to whole columns of 4; a
+ * pixel that way redrawn without new damage comes out as it stands (its source did not change; with the
+ * band the comparison is with the accepted picture, which holds the same byte). Where
+ * that is not so (no band applied while band.pend holds a pixel of the widening: a
+ * banded grey would become true early) or any view cannot be made, the plain pass runs. */
+struct pack_view {
+    struct wlr_buffer base;
+    struct wlr_dmabuf_attributes attr;
+    struct wlr_buffer *src;
+    struct wl_listener src_destroy;
+    struct wl_list link;
+};
+
+static void pack_view_destroy(struct wlr_buffer *b)
+{
+    struct pack_view *v = wl_container_of(b, v, base);
+    wl_list_remove(&v->link);
+    wl_list_remove(&v->src_destroy.link);
+    wlr_dmabuf_attributes_finish(&v->attr);
+    free(v);
+}
+
+static bool pack_view_get_dmabuf(struct wlr_buffer *b, struct wlr_dmabuf_attributes *a)
+{
+    struct pack_view *v = wl_container_of(b, v, base);
+    *a = v->attr;
+    return true;
+}
+
+static const struct wlr_buffer_impl pack_view_impl = { .destroy = pack_view_destroy, .get_dmabuf = pack_view_get_dmabuf };
+
+static void pack_src_destroyed(struct wl_listener *l, void *data)
+{
+    struct pack_view *v = wl_container_of(l, v, src_destroy);
+    wl_list_remove(&v->link);           /* (not found by a new buffer at the same address) */
+    wl_list_init(&v->link);
+    wl_list_remove(&v->src_destroy.link);
+    wl_list_init(&v->src_destroy.link);
+    wlr_buffer_drop(&v->base);
+}
+
+static struct pack_view *pack_view_get(struct epd_backend *be, struct wlr_buffer *src)
+{
+    struct pack_view *v;
+    wl_list_for_each(v, &be->pack.views, link) if (v->src == src) return v;
+    struct wlr_dmabuf_attributes a;
+    if (!wlr_buffer_get_dmabuf(src, &a) || a.n_planes != 1 || a.format != DRM_FORMAT_R8 || a.modifier != DRM_FORMAT_MOD_LINEAR ||
+        a.width % 4 || a.stride[0] % 4 || a.offset[0] % 4) return NULL;
+    v = calloc(1, sizeof(*v));
+    if (!v) return NULL;
+    if (!wlr_dmabuf_attributes_copy(&v->attr, &a)) { free(v); return NULL; }
+    v->attr.format = DRM_FORMAT_ABGR8888;
+    v->attr.width = a.width / 4;
+    wlr_buffer_init(&v->base, &pack_view_impl, v->attr.width, a.height);
+    v->src = src;
+    v->src_destroy.notify = pack_src_destroyed;
+    wl_signal_add(&src->events.destroy, &v->src_destroy);
+    wl_list_insert(&be->pack.views, &v->link);
+    return v;
+}
+
+/* the pass over reg (pixels) from src into dst, the dead band against acc (NULL: none).
+ * false: not done, nothing drawn (the plain pass runs); true: done, *ok is whether it worked */
+static bool lut_pack(struct epd_backend *be, struct wlr_buffer *src, struct wlr_buffer *dst, struct wlr_buffer *acc, bool banded,
+                     const pixman_region32_t *reg, bool *ok)
+{
+    if (!be->pack.on || be->pack.failed || pixman_region32_empty((pixman_region32_t *)reg)) return false;
+    pixman_region32_t pk, extra;
+    pixman_region32_init(&pk);
+    pixman_region32_init(&extra);
+    int nr;
+    const pixman_box32_t *b = pixman_region32_rectangles((pixman_region32_t *)reg, &nr);
+    for (int i = 0; i < nr; i++) pixman_region32_union_rect(&pk, &pk, b[i].x1 / 4, b[i].y1, (b[i].x2 + 3) / 4 - b[i].x1 / 4, b[i].y2 - b[i].y1);
+    /* (pk in packed columns; extra in pixels: what the widening adds) */
+    for (int i = 0; i < nr; i++) pixman_region32_union_rect(&extra, &extra, b[i].x1 / 4 * 4, b[i].y1, (b[i].x2 + 3) / 4 * 4 - b[i].x1 / 4 * 4, b[i].y2 - b[i].y1);
+    pixman_region32_subtract(&extra, &extra, (pixman_region32_t *)reg);
+    bool banding = banded && be->band.t > 0 && acc;
+    bool clean = true;
+    if (!banding) {                     /* no band applied: a banded grey of the widening would turn true early */
+        pixman_region32_intersect(&extra, &extra, &be->band.pend);
+        clean = !pixman_region32_not_empty(&extra);
+    }
+    pixman_region32_fini(&extra);
+    struct pack_view *vs = clean ? pack_view_get(be, src) : NULL;
+    struct pack_view *vd = vs ? pack_view_get(be, dst) : NULL;
+    struct pack_view *va = vd && banding ? pack_view_get(be, acc) : NULL;
+    if (!vd || (banding && !va)) {
+        pixman_region32_fini(&pk);
+        return false;
+    }
+    struct wlr_texture *ts = wlr_texture_from_buffer(be->lut.r, &vs->base);
+    struct wlr_texture *ta = ts && banding ? wlr_texture_from_buffer(be->lut.r, &va->base) : NULL;
+    struct wlr_render_pass *pass = ts && (ta || !banding) ? wlr_renderer_begin_buffer_pass(be->lut.r, &vd->base, NULL) : NULL;
+    if (!pass) {
+        if (ts) wlr_texture_destroy(ts);
+        if (ta) wlr_texture_destroy(ta);
+        pixman_region32_fini(&pk);
+        be->pack.failed = true;
+        wlr_log(WLR_ERROR, "glassine-epd: the pack pass cannot import its views: the plain pass");
+        return false;
+    }
+    wlr_gles2_renderer_glassine_lut_pass(be->lut.r, true);
+    wlr_gles2_renderer_glassine_pack_pass(be->lut.r, true);
+    if (ta) wlr_gles2_renderer_glassine_band_pass(be->lut.r, ta, be->band.t);
+    wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
+        .texture = ts, .clip = &pk, .blend_mode = WLR_RENDER_BLEND_MODE_NONE, .filter_mode = WLR_SCALE_FILTER_NEAREST });
+    wlr_gles2_renderer_glassine_band_pass(be->lut.r, NULL, 0);
+    wlr_gles2_renderer_glassine_pack_pass(be->lut.r, false);
+    wlr_gles2_renderer_glassine_lut_pass(be->lut.r, false);
+    *ok = wlr_render_pass_submit(pass);
+    pixman_region32_fini(&pk);
+    if (ta) wlr_texture_destroy(ta);
+    wlr_texture_destroy(ts);
+    return true;
+}
+
 /* src (sway's buffer) through the table into one of our targets, over damage
  * + what that target missed; banded: with the dead band, if on. Returns it
  * still acquired (the caller unlocks it after send_frame); NULL: not possible
@@ -428,10 +555,8 @@ static struct epd_buf *lut_pass(struct epd_backend *be, struct wlr_buffer *src, 
     }
     struct wlr_buffer *dst = wlr_swapchain_acquire(be->lut.sc, NULL);
     if (!dst) goto fail;
-    struct wlr_texture *t = wlr_texture_from_buffer(be->lut.r, src);
-    struct epd_buf *eb = t ? track(be, dst) : NULL;
+    struct epd_buf *eb = track(be, dst);
     if (!eb) {
-        if (t) wlr_texture_destroy(t);
         wlr_buffer_unlock(dst);
         goto fail;
     }
@@ -441,21 +566,25 @@ static struct epd_buf *lut_pass(struct epd_backend *be, struct wlr_buffer *src, 
     wlr_damage_ring_rotate_buffer(&be->lut.ring, dst, &reg);
     bool ok = false;
     /* (no accepted picture yet: this one draws plain and becomes it) */
-    struct wlr_texture *at = banded && be->band.t > 0 && be->band.acc ? wlr_texture_from_buffer(be->lut.r, be->band.acc) : NULL;
-    struct wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(be->lut.r, dst, NULL);
-    if (pass) {
-        wlr_gles2_renderer_glassine_lut_pass(be->lut.r, true);
-        if (at) wlr_gles2_renderer_glassine_band_pass(be->lut.r, at, be->band.t);
-        wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
-            .texture = t, .clip = &reg, .blend_mode = WLR_RENDER_BLEND_MODE_NONE,
-            .filter_mode = WLR_SCALE_FILTER_NEAREST });
-        wlr_gles2_renderer_glassine_band_pass(be->lut.r, NULL, 0);
-        wlr_gles2_renderer_glassine_lut_pass(be->lut.r, false);
-        ok = wlr_render_pass_submit(pass);
+    struct wlr_buffer *accb = banded && be->band.t > 0 ? be->band.acc : NULL;
+    if (!lut_pack(be, src, dst, accb, banded, &reg, &ok)) {
+        struct wlr_texture *t = wlr_texture_from_buffer(be->lut.r, src);
+        struct wlr_texture *at = t && accb ? wlr_texture_from_buffer(be->lut.r, accb) : NULL;
+        struct wlr_render_pass *pass = t ? wlr_renderer_begin_buffer_pass(be->lut.r, dst, NULL) : NULL;
+        if (pass) {
+            wlr_gles2_renderer_glassine_lut_pass(be->lut.r, true);
+            if (at) wlr_gles2_renderer_glassine_band_pass(be->lut.r, at, be->band.t);
+            wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
+                .texture = t, .clip = &reg, .blend_mode = WLR_RENDER_BLEND_MODE_NONE,
+                .filter_mode = WLR_SCALE_FILTER_NEAREST });
+            wlr_gles2_renderer_glassine_band_pass(be->lut.r, NULL, 0);
+            wlr_gles2_renderer_glassine_lut_pass(be->lut.r, false);
+            ok = wlr_render_pass_submit(pass);
+        }
+        if (at) wlr_texture_destroy(at);
+        if (t) wlr_texture_destroy(t);
     }
     pixman_region32_fini(&reg);
-    if (at) wlr_texture_destroy(at);
-    wlr_texture_destroy(t);
     if (!ok) {
         wlr_damage_ring_add_whole(&be->lut.ring);     /* (that target is now unknown) */
         wlr_buffer_unlock(dst);
@@ -892,6 +1021,7 @@ static void backend_destroy(struct wlr_backend *b)
     pixman_region32_fini(&be->band.pend);
     if (be->band.timer) wl_event_source_remove(be->band.timer);
     if (be->lut.sc) wlr_swapchain_destroy(be->lut.sc);
+    { struct pack_view *v, *vt; wl_list_for_each_safe(v, vt, &be->pack.views, link) wlr_buffer_drop(&v->base); }
     wlr_damage_ring_finish(&be->lut.ring);
     for (int i = 0; i < MAXBUF; i++) if (be->bufs[i].b) wl_list_remove(&be->bufs[i].destroy.link);
     if (be->retry) wl_event_source_remove(be->retry);
@@ -952,9 +1082,11 @@ void glassine_epd_backend_renderer(struct wlr_backend *b, void *data)
     const char *ga = getenv("GLASSINE_EPD_GAMMA");
     be->lut.r = r;
     be->lut.on = !(ga && !strcmp(ga, "0"));
+    const char *pk = getenv("GLASSINE_EPD_PACK");
+    be->pack.on = be->lut.on && !(pk && !strcmp(pk, "0"));
     wlr_damage_ring_set_bounds(&be->lut.ring, be->w, be->h);
-    wlr_log(WLR_INFO, "glassine-epd: grey output, R8 %dx%d, transform %d, gamma on the GPU %s", be->w, be->h, be->transform,
-            be->lut.on ? "offered" : "off (GLASSINE_EPD_GAMMA=0)");
+    wlr_log(WLR_INFO, "glassine-epd: grey output, R8 %dx%d, transform %d, gamma on the GPU %s, pack pass %s", be->w, be->h, be->transform,
+            be->lut.on ? "offered" : "off (GLASSINE_EPD_GAMMA=0)", be->pack.on ? "on" : "off");
 }
 
 bool glassine_epd_output_grey(struct wlr_output *wo, enum wl_output_transform *t)
@@ -981,6 +1113,7 @@ struct wlr_backend *glassine_epd_backend_create(struct wl_event_loop *loop)
     be->retry = wl_event_loop_add_timer(loop, retry_connect, be);
     wlr_damage_ring_init(&be->lut.ring);
     pixman_region32_init(&be->band.pend);
+    wl_list_init(&be->pack.views);
     be->band.timer = wl_event_loop_add_timer(loop, band_quiet, be);
     static const uint32_t fmts[] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888 };
     for (int i = 0; i < 2; i++) {
