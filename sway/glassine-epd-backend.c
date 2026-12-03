@@ -64,11 +64,13 @@
 #include <pixman.h>
 #include <drm_fourcc.h>
 #include <wlr/backend/interface.h>
+#include <wlr/render/dmabuf.h>
 #include <wlr/render/drm_format_set.h>
 #include <wlr/render/gles2.h>
 #include <wlr/render/pass.h>
 #include <wlr/render/swapchain.h>
 #include <wlr/render/wlr_renderer.h>
+#include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/interfaces/wlr_output.h>
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_damage_ring.h>
@@ -77,6 +79,7 @@
 #include <wlr/util/log.h>
 #include <wlr/util/transform.h>
 #include "glassine-epd-backend.h"
+#include "glassine-epd-pass.h"
 #include "glassine-epd-output-proto.h"
 
 #define MAXBUF 12                       /* sway's swapchain + ours (the gamma) */
@@ -133,6 +136,7 @@ struct epd_backend {
         struct wlr_buffer *src;         /* sway's last committed buffer, held */
         bool failed;                    /* (logged once) */
     } lut;
+    struct epd_pass pass;               /* the table pass (GLASSINE_EPD_PACK=0: not on 4-pixel views) */
     struct {                            /* the dead band (GLASSINE_EPD_CAP_BAND; lut.on only) */
         int t;                          /* 0: off */
         int quiet_ms;
@@ -428,10 +432,8 @@ static struct epd_buf *lut_pass(struct epd_backend *be, struct wlr_buffer *src, 
     }
     struct wlr_buffer *dst = wlr_swapchain_acquire(be->lut.sc, NULL);
     if (!dst) goto fail;
-    struct wlr_texture *t = wlr_texture_from_buffer(be->lut.r, src);
-    struct epd_buf *eb = t ? track(be, dst) : NULL;
+    struct epd_buf *eb = track(be, dst);
     if (!eb) {
-        if (t) wlr_texture_destroy(t);
         wlr_buffer_unlock(dst);
         goto fail;
     }
@@ -441,21 +443,8 @@ static struct epd_buf *lut_pass(struct epd_backend *be, struct wlr_buffer *src, 
     wlr_damage_ring_rotate_buffer(&be->lut.ring, dst, &reg);
     bool ok = false;
     /* (no accepted picture yet: this one draws plain and becomes it) */
-    struct wlr_texture *at = banded && be->band.t > 0 && be->band.acc ? wlr_texture_from_buffer(be->lut.r, be->band.acc) : NULL;
-    struct wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(be->lut.r, dst, NULL);
-    if (pass) {
-        wlr_gles2_renderer_glassine_lut_pass(be->lut.r, true);
-        if (at) wlr_gles2_renderer_glassine_band_pass(be->lut.r, at, be->band.t);
-        wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
-            .texture = t, .clip = &reg, .blend_mode = WLR_RENDER_BLEND_MODE_NONE,
-            .filter_mode = WLR_SCALE_FILTER_NEAREST });
-        wlr_gles2_renderer_glassine_band_pass(be->lut.r, NULL, 0);
-        wlr_gles2_renderer_glassine_lut_pass(be->lut.r, false);
-        ok = wlr_render_pass_submit(pass);
-    }
+    ok = epd_pass_run(&be->pass, src, dst, be->band.acc, be->band.t, banded, &reg, &be->band.pend);
     pixman_region32_fini(&reg);
-    if (at) wlr_texture_destroy(at);
-    wlr_texture_destroy(t);
     if (!ok) {
         wlr_damage_ring_add_whole(&be->lut.ring);     /* (that target is now unknown) */
         wlr_buffer_unlock(dst);
@@ -892,6 +881,7 @@ static void backend_destroy(struct wlr_backend *b)
     pixman_region32_fini(&be->band.pend);
     if (be->band.timer) wl_event_source_remove(be->band.timer);
     if (be->lut.sc) wlr_swapchain_destroy(be->lut.sc);
+    epd_pass_finish(&be->pass);
     wlr_damage_ring_finish(&be->lut.ring);
     for (int i = 0; i < MAXBUF; i++) if (be->bufs[i].b) wl_list_remove(&be->bufs[i].destroy.link);
     if (be->retry) wl_event_source_remove(be->retry);
@@ -952,9 +942,11 @@ void glassine_epd_backend_renderer(struct wlr_backend *b, void *data)
     const char *ga = getenv("GLASSINE_EPD_GAMMA");
     be->lut.r = r;
     be->lut.on = !(ga && !strcmp(ga, "0"));
+    const char *pk = getenv("GLASSINE_EPD_PACK");
+    epd_pass_init(&be->pass, r, be->lut.on && !(pk && !strcmp(pk, "0")));
     wlr_damage_ring_set_bounds(&be->lut.ring, be->w, be->h);
-    wlr_log(WLR_INFO, "glassine-epd: grey output, R8 %dx%d, transform %d, gamma on the GPU %s", be->w, be->h, be->transform,
-            be->lut.on ? "offered" : "off (GLASSINE_EPD_GAMMA=0)");
+    wlr_log(WLR_INFO, "glassine-epd: grey output, R8 %dx%d, transform %d, gamma on the GPU %s, pack pass %s", be->w, be->h, be->transform,
+            be->lut.on ? "offered" : "off (GLASSINE_EPD_GAMMA=0)", be->pass.pack_on ? "on" : "off");
 }
 
 bool glassine_epd_output_grey(struct wlr_output *wo, enum wl_output_transform *t)
@@ -981,6 +973,7 @@ struct wlr_backend *glassine_epd_backend_create(struct wl_event_loop *loop)
     be->retry = wl_event_loop_add_timer(loop, retry_connect, be);
     wlr_damage_ring_init(&be->lut.ring);
     pixman_region32_init(&be->band.pend);
+    wl_list_init(&be->pass.views);
     be->band.timer = wl_event_loop_add_timer(loop, band_quiet, be);
     static const uint32_t fmts[] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888 };
     for (int i = 0; i < 2; i++) {

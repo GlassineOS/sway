@@ -8,6 +8,21 @@ and check what it sends.
 to a sway tarball and take sources from a neighbouring `src/` directory. They don't run
 from this repository until that's changed. `build-glassine.sh` does run.
 
+`pack-pass-test.sh [SHADERDIR] [TRIALS]` runs too, with the host's C compiler, EGL/GLES 3/GBM and a
+render node (exit 77: none): it runs the table pass of the grey output plain (a byte a fragment)
+and packed (four bytes a fragment on an RGBA8 view of a quarter of the width, wlroots 0011 and the
+backend's pack pass) over random tables (random, identity, gamma 1.8), dead band T 0, 4 and 8,
+random sources, accepted pictures and damage boxes, with the real shader sources, and compares
+the targets byte for byte: the damage's pixels for any accepted picture, and the whole target for
+the case the backend relies on (right outside the damage; the packed pass redraws whole columns of 4).
+
+`pack-seq-test.sh [TRIALS]` runs too (Docker, a render node): it builds our wlroots and
+`sway/glassine-epd-pass.c` (the backend's table pass) and runs the real GLES renderer with the pack
+pass on and off through the backend's sequences (banded frames over a target ring of two, the quiet true
+frame, T 8 -> 0 -> 8, page and whole-picture frames, damage and band.pend kept as the backend keeps them),
+comparing both targets byte for byte after every step. It fails on the build that left the dead band's
+uniform set after a banded pass.
+
 `gesture-action-test.sh` does run, with the host's C compiler and nothing else: it checks
 `sway/glassine-gesture-action.c`, the gestures file's old and new action ids, the
 defaults, and the request each action sends (glassine-swayd's socket faked in a temporary
