@@ -38,9 +38,13 @@ diff -ruN base/render/gles2/pass.c ours/render/gles2/pass.c
  	if (glassine_lut) {	/* Glassine: the grey output's final pass (wlr_gles2_renderer_glassine_lut_pass) */
  		glActiveTexture(GL_TEXTURE1);
  		glBindTexture(GL_TEXTURE_2D, renderer->glassine_lut.tex);
-@@ -234,7 +236,7 @@
+@@ -233,8 +235,11 @@
+ 		glActiveTexture(GL_TEXTURE0);
  		glUniform1i(shader->glassine_acc, 2);
  		glUniform1f(shader->glassine_t, (float)renderer->glassine_lut.t);
++	} else if (glassine_lut) {
++		/* no band: the uniform keeps its last value in the program, and grey 5 reads it */
++		glUniform1f(shader->glassine_t, 0.0f);
  	}
 -	glUniform1f(shader->grey, glassine_band ? 4.0f : glassine_lut ? 3.0f : pass->grey);
 +	glUniform1f(shader->grey, glassine_pack && glassine_lut ? 5.0f : glassine_band ? 4.0f : glassine_lut ? 3.0f : pass->grey);

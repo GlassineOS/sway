@@ -16,6 +16,13 @@ random sources, accepted pictures and damage boxes, with the real shader sources
 the targets byte for byte: the damage's pixels for any accepted picture, and the whole target for
 the case the backend relies on (right outside the damage; the packed pass redraws whole columns of 4).
 
+`pack-seq-test.sh [TRIALS]` runs too (Docker, a render node): it builds our wlroots and
+`sway/glassine-epd-pass.c` (the backend's table pass) and runs the real GLES renderer with the pack
+pass on and off through the backend's sequences (banded frames over a target ring of two, the quiet true
+frame, T 8 -> 0 -> 8, page and whole-picture frames, damage and band.pend kept as the backend keeps them),
+comparing both targets byte for byte after every step. It fails on the build that left the dead band's
+uniform set after a banded pass.
+
 `gesture-action-test.sh` does run, with the host's C compiler and nothing else: it checks
 `sway/glassine-gesture-action.c`, the gestures file's old and new action ids, the
 defaults, and the request each action sends (glassine-swayd's socket faked in a temporary

@@ -11,6 +11,7 @@ sway_sources = files(
 	'scene_descriptor.c',
 	'server.c',
 	'glassine-epd-backend.c',
+	'glassine-epd-pass.c',
 	'glassine-popup-hint.c',
 	'glassine-ink-area.c',
 	'glassine-handwriting.c',
