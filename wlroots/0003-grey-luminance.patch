@@ -60,12 +60,12 @@ diff -ru a/render/gles2/shaders/quad.frag b/render/gles2/shaders/quad.frag
 +	if (grey < 1.5) {
 +		l = floor(dot(floor(c.rgb * 255.0 + 0.5), vec3(77.0, 150.0, 29.0)) / 256.0) / 255.0;
 +	} else {
-+		if (c.a <= 0.0) {
-+			return vec4(0.0);
-+		}
-+		vec3 s = floor(clamp(c.rgb / c.a, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
-+		vec3 lin = mix(s / 12.92, pow((s + 0.055) / 1.055, vec3(2.4)), step(0.04045, s));
-+		l = floor(sqrt(dot(lin, vec3(0.2126, 0.7152, 0.0722))) * 255.0 + 0.5) / 255.0 * c.a;
++		/* a quartic for the sRGB decode, 0 and 1 exact: the grey is within one value of
++		 * the exact decode for every colour, and pow costs more than the rest of the pass */
++		vec3 s = min(c.rgb / max(c.a, 0.001), 1.0);
++		vec3 lin = s * (0.0606473 + s * (0.3613274 +
++			s * (0.8895456 - 0.3115203 * s)));
++		l = sqrt(dot(lin, vec3(0.2126, 0.7152, 0.0722))) * c.a;
 +	}
  	return vec4(l, l, l, c.a);
  }
@@ -96,12 +96,12 @@ diff -ru a/render/gles2/shaders/tex_external.frag b/render/gles2/shaders/tex_ext
 +	if (grey < 1.5) {
 +		l = floor(dot(floor(c.rgb * 255.0 + 0.5), vec3(77.0, 150.0, 29.0)) / 256.0) / 255.0;
 +	} else {
-+		if (c.a <= 0.0) {
-+			return vec4(0.0);
-+		}
-+		vec3 s = floor(clamp(c.rgb / c.a, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
-+		vec3 lin = mix(s / 12.92, pow((s + 0.055) / 1.055, vec3(2.4)), step(0.04045, s));
-+		l = floor(sqrt(dot(lin, vec3(0.2126, 0.7152, 0.0722))) * 255.0 + 0.5) / 255.0 * c.a;
++		/* a quartic for the sRGB decode, 0 and 1 exact: the grey is within one value of
++		 * the exact decode for every colour, and pow costs more than the rest of the pass */
++		vec3 s = min(c.rgb / max(c.a, 0.001), 1.0);
++		vec3 lin = s * (0.0606473 + s * (0.3613274 +
++			s * (0.8895456 - 0.3115203 * s)));
++		l = sqrt(dot(lin, vec3(0.2126, 0.7152, 0.0722))) * c.a;
 +	}
  	return vec4(l, l, l, c.a);
  }
@@ -132,12 +132,12 @@ diff -ru a/render/gles2/shaders/tex_rgba.frag b/render/gles2/shaders/tex_rgba.fr
 +	if (grey < 1.5) {
 +		l = floor(dot(floor(c.rgb * 255.0 + 0.5), vec3(77.0, 150.0, 29.0)) / 256.0) / 255.0;
 +	} else {
-+		if (c.a <= 0.0) {
-+			return vec4(0.0);
-+		}
-+		vec3 s = floor(clamp(c.rgb / c.a, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
-+		vec3 lin = mix(s / 12.92, pow((s + 0.055) / 1.055, vec3(2.4)), step(0.04045, s));
-+		l = floor(sqrt(dot(lin, vec3(0.2126, 0.7152, 0.0722))) * 255.0 + 0.5) / 255.0 * c.a;
++		/* a quartic for the sRGB decode, 0 and 1 exact: the grey is within one value of
++		 * the exact decode for every colour, and pow costs more than the rest of the pass */
++		vec3 s = min(c.rgb / max(c.a, 0.001), 1.0);
++		vec3 lin = s * (0.0606473 + s * (0.3613274 +
++			s * (0.8895456 - 0.3115203 * s)));
++		l = sqrt(dot(lin, vec3(0.2126, 0.7152, 0.0722))) * c.a;
 +	}
  	return vec4(l, l, l, c.a);
  }
@@ -168,12 +168,12 @@ diff -ru a/render/gles2/shaders/tex_rgbx.frag b/render/gles2/shaders/tex_rgbx.fr
 +	if (grey < 1.5) {
 +		l = floor(dot(floor(c.rgb * 255.0 + 0.5), vec3(77.0, 150.0, 29.0)) / 256.0) / 255.0;
 +	} else {
-+		if (c.a <= 0.0) {
-+			return vec4(0.0);
-+		}
-+		vec3 s = floor(clamp(c.rgb / c.a, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
-+		vec3 lin = mix(s / 12.92, pow((s + 0.055) / 1.055, vec3(2.4)), step(0.04045, s));
-+		l = floor(sqrt(dot(lin, vec3(0.2126, 0.7152, 0.0722))) * 255.0 + 0.5) / 255.0 * c.a;
++		/* a quartic for the sRGB decode, 0 and 1 exact: the grey is within one value of
++		 * the exact decode for every colour, and pow costs more than the rest of the pass */
++		vec3 s = min(c.rgb / max(c.a, 0.001), 1.0);
++		vec3 lin = s * (0.0606473 + s * (0.3613274 +
++			s * (0.8895456 - 0.3115203 * s)));
++		l = sqrt(dot(lin, vec3(0.2126, 0.7152, 0.0722))) * c.a;
 +	}
  	return vec4(l, l, l, c.a);
  }
