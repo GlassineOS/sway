@@ -443,7 +443,7 @@ static struct epd_buf *lut_pass(struct epd_backend *be, struct wlr_buffer *src, 
     wlr_damage_ring_rotate_buffer(&be->lut.ring, dst, &reg);
     bool ok = false;
     /* (no accepted picture yet: this one draws plain and becomes it) */
-    ok = epd_pass_run(&be->pass, src, dst, be->band.acc, be->band.t, banded, &reg, &be->band.pend);
+    ok = epd_pass_run(&be->pass, src, dst, be->band.acc, be->band.t, banded, &reg);
     pixman_region32_fini(&reg);
     if (!ok) {
         wlr_damage_ring_add_whole(&be->lut.ring);     /* (that target is now unknown) */

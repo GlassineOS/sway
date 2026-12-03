@@ -101,7 +101,7 @@ static void w_pass(struct world *w, const pixman_region32_t *dmg, bool banded)
     pixman_region32_union(&reg, &w->miss[c], dmg);
     pixman_region32_clear(&w->miss[c]);
     pixman_region32_union(&w->miss[o], &w->miss[o], dmg);
-    if (!epd_pass_run(&w->pass, &w->src->base, &w->L[c]->base, w->acc, w->t, banded, &reg, &w->pend)) { fprintf(stderr, "pass failed\n"); exit(1); }
+    if (!epd_pass_run(&w->pass, &w->src->base, &w->L[c]->base, w->acc, w->t, banded, &reg)) { fprintf(stderr, "pass failed\n"); exit(1); }
     pixman_region32_fini(&reg);
     if (w->t > 0) w->acc = &w->L[c]->base;
     w->cur = o;
@@ -231,6 +231,33 @@ int main(int argc, char **argv)
         npk += w[1].pass.n_packed;
         npl += w[1].pass.n_plain;
         for (int k = 0; k < 2; k++) epd_pass_finish(&w[k].pass);
+    }
+    /* a scroll with odd edges and band.pend never cleared: every pass is packed */
+    {
+        W = 1404; H = 40;
+        struct world w[2];
+        w_init(&w[0], r, false);
+        w_init(&w[1], r, true);
+        uint8_t *S = malloc((size_t)W * H), *a = malloc((size_t)W * H), *b = malloc((size_t)W * H);
+        for (size_t i = 0; i < (size_t)W * H; i++) S[i] = rnd();
+        for (int k = 0; k < 2; k++) { w_set_t(&w[k], 8); w_whole(&w[k]); }
+        pixman_region32_t d;
+        pixman_region32_init_rect(&d, 3, 5, 997, 31);           /* 3..1000: edges in texels */
+        for (int f = 0; f < 30; f++) {
+            for (int y = 5; y < 36; y++) for (int x = 3; x < 1000; x++) S[(size_t)y * W + x] += (uint8_t)(rnd() % 7);
+            tb_io(w[0].src, S, true);
+            tb_io(w[1].src, S, true);
+            for (int k = 0; k < 2; k++) w_frame(&w[k], &d, false);
+            for (int l = 0; l < 2; l++) {
+                tb_io(w[0].L[l], a, false);
+                tb_io(w[1].L[l], b, false);
+                for (size_t i = 0; i < (size_t)W * H; i++) { cmp++; if (a[i] != b[i] && bad++ < 10) fprintf(stderr, "scroll frame %d (%zu,%zu): %u vs %u\n", f, i % W, i / W, a[i], b[i]); }
+            }
+        }
+        if (w[1].pass.n_plain || w[1].pass.n_packed < 31) { fprintf(stderr, "scroll: packed %u plain %u\n", w[1].pass.n_packed, w[1].pass.n_plain); bad++; }
+        printf("scroll: packed %u, plain %u\n", w[1].pass.n_packed, w[1].pass.n_plain);
+        pixman_region32_fini(&d);
+        free(S); free(a); free(b);
     }
     printf("%ld bytes compared, %ld different; passes packed %u, plain %u\n", cmp, bad, npk, npl);
     if (!npk) return 1;
