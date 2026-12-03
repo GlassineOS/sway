@@ -1,18 +1,19 @@
 diff -ruN base/include/render/gles2.h ours/include/render/gles2.h
 --- a/include/render/gles2.h
 +++ b/include/render/gles2.h
-@@ -102,6 +102,7 @@
+@@ -102,6 +102,8 @@
  		bool on;
  		struct wlr_texture *acc;	/* the dead band: the accepted picture (band_pass) */
  		int t;
 +		bool pack;	/* the pack pass (glassine_pack_pass) */
++		int pack_mask;	/* its channels written, bits 0..3 = R, G, B, A (glassine_pack_mask) */
  	} glassine_lut;
  };
  
 diff -ruN base/include/wlr/render/gles2.h ours/include/wlr/render/gles2.h
 --- a/include/wlr/render/gles2.h
 +++ b/include/wlr/render/gles2.h
-@@ -45,6 +45,11 @@
+@@ -45,6 +45,14 @@
   * the target, never the target itself). acc NULL or t 0: off. An external-only
   * texture on either side: off too, that draw is the plain table */
  void wlr_gles2_renderer_glassine_band_pass(struct wlr_renderer *renderer, struct wlr_texture *acc, int t);
@@ -21,6 +22,9 @@ diff -ruN base/include/wlr/render/gles2.h ours/include/wlr/render/gles2.h
 + * fragment maps 4 bytes through the table (and the band) at once; the bytes come out
 + * as they would from the plain pass. Needs a texture with alpha (ABGR8888) as the source */
 +void wlr_gles2_renderer_glassine_pack_pass(struct wlr_renderer *renderer, bool on);
++/* Glassine: in the pack pass, the channels (bits 0..3: R, G, B, A = pixels 0..3 of the texel) a draw
++ * writes; the rest keep what the target has. 15: all (the default after pack_pass(on)) */
++void wlr_gles2_renderer_glassine_pack_mask(struct wlr_renderer *renderer, int mask);
  
  struct wlr_gles2_texture_attribs {
  	GLenum target; /* either GL_TEXTURE_2D or GL_TEXTURE_EXTERNAL_OES */
@@ -38,7 +42,7 @@ diff -ruN base/render/gles2/pass.c ours/render/gles2/pass.c
  	if (glassine_lut) {	/* Glassine: the grey output's final pass (wlr_gles2_renderer_glassine_lut_pass) */
  		glActiveTexture(GL_TEXTURE1);
  		glBindTexture(GL_TEXTURE_2D, renderer->glassine_lut.tex);
-@@ -233,8 +235,11 @@
+@@ -233,13 +235,24 @@
  		glActiveTexture(GL_TEXTURE0);
  		glUniform1i(shader->glassine_acc, 2);
  		glUniform1f(shader->glassine_t, (float)renderer->glassine_lut.t);
@@ -51,15 +55,34 @@ diff -ruN base/render/gles2/pass.c ours/render/gles2/pass.c
  	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
  	set_tex_matrix(shader->tex_proj, options->transform, &src_fbox);
  
++	int pack_mask = glassine_pack && glassine_lut ? renderer->glassine_lut.pack_mask : 15;
++	if (pack_mask != 15) {	/* the pack pass at the edge of a rect: only some of the texel's 4 pixels */
++		glColorMask(pack_mask & 1, pack_mask >> 1 & 1, pack_mask >> 2 & 1, pack_mask >> 3 & 1);
++	}
++
+ 	render(&dst_box, options->clip, shader->pos_attrib);
+ 
++	if (pack_mask != 15) {
++		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++	}
+ 	if (glassine_band) {
+ 		glActiveTexture(GL_TEXTURE2);
+ 		glBindTexture(GL_TEXTURE_2D, 0);
 diff -ruN base/render/gles2/renderer.c ours/render/gles2/renderer.c
 --- a/render/gles2/renderer.c
 +++ b/render/gles2/renderer.c
-@@ -235,6 +235,10 @@
+@@ -235,6 +235,16 @@
  	renderer->glassine_lut.t = t;
  }
  
 +void wlr_gles2_renderer_glassine_pack_pass(struct wlr_renderer *wlr_renderer, bool on) {
-+	gles2_get_renderer(wlr_renderer)->glassine_lut.pack = on;
++	struct wlr_gles2_renderer *renderer = gles2_get_renderer(wlr_renderer);
++	renderer->glassine_lut.pack = on;
++	renderer->glassine_lut.pack_mask = 15;
++}
++
++void wlr_gles2_renderer_glassine_pack_mask(struct wlr_renderer *wlr_renderer, int mask) {
++	gles2_get_renderer(wlr_renderer)->glassine_lut.pack_mask = mask & 15;
 +}
 +
  static void gles2_destroy(struct wlr_renderer *wlr_renderer) {

@@ -18,9 +18,8 @@ struct epd_pass {
 void epd_pass_init(struct epd_pass *p, struct wlr_renderer *r, bool pack);
 void epd_pass_finish(struct epd_pass *p);
 /* src through the table into dst over reg; the dead band T t against acc (banded, t > 0, acc
- * set; else none); pend: the region that may hold a banded grey (band.pend) before this
- * frame. Packed when possible (see the .c), else plain. false: the pass failed */
+ * set; else none). Packed when possible (see the .c), else plain. false: the pass failed */
 bool epd_pass_run(struct epd_pass *p, struct wlr_buffer *src, struct wlr_buffer *dst, struct wlr_buffer *acc, int t, bool banded,
-                  const pixman_region32_t *reg, const pixman_region32_t *pend);
+                  const pixman_region32_t *reg);
 
 #endif
