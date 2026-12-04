@@ -5,10 +5,10 @@
  * glassine-epd-sink [-s SOCK] [-d DELAY_MS] [-o DIR] [-n FRAMES]
  * -o DIR: DIR/frame-SEQ.ppm for every frame (and DIR/last.ppm)
  * -n N: exit after N frames (0: run until killed)
- * The dead band's test (band-test.sh), for a GLES grey sway:
+ * For a GLES grey sway:
  * -g GAMMA: after HELLO, a gamma table for its GPU (LUT; 1: the identity)
- * -b T: after HELLO, the dead band's T (BAND), -q QUIET_MS its gap (default 125)
- * -c FRAMES:T: after that many frames, T changes
+ * -b T: after HELLO, a BAND message of T (what an older daemon's dead band sent; sway drops it),
+ *   -q QUIET_MS its gap (default 125); -c FRAMES:T: after that many frames, another
  * Per frame a LEN line (the message's bytes, nrect, stride) and, for a frame an app said
  * something about (FRAME's stride), a SAID line: the kind and where (content-hint-test.sh).
  * R8 frames: mapped dma-bufs (waits for their write fences); per frame a BAND line:
@@ -168,7 +168,7 @@ int main(int argc, char **argv)
                     memcpy(l.rect, t, 256);
                     send(fd, &l, offsetof(struct glassine_epd_msg, rect) + 256, MSG_NOSIGNAL);
                 }
-                if (band_t && m.seq & GLASSINE_EPD_CAP_BAND) send_band(fd, band_t, band_q);
+                if (band_t) send_band(fd, band_t, band_q);
             } else if (m.type == GLASSINE_EPD_BUF || m.type == GLASSINE_EPD_DMABUF) {
                 int i = find(m.id);
                 if (i < 0) for (i = 0; i < MAXBUF && bufs[i].map; i++) ;

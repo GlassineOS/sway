@@ -32,24 +32,12 @@
  * tag in FRAME. sway's buffer is held until the next commit (a new table
  * redraws the whole picture from it), not until DONE. Any failure: sway's
  * buffer goes as before, tag 0, and glassine-epdd-desktop applies the table itself.
- * The dead band (GLASSINE_EPD_CAP_BAND, ; T 0: nothing of
- * this runs, no extra buffer held): in that pass a pixel keeps its accepted
- * grey while |new - accepted| < T. The accepted picture is simply our last
- * target (complete thanks to the damage ring; kept locked so the swapchain
- * cannot hand it out as the next target, read only while glassine-epdd-desktop may read it
- * in place too). A pixel the ring redraws without new damage stays what it
- * was: its source did not change, so the comparison gives the same answer.
- * Only damage since the last true picture can hold a banded grey (band.pend).
- * band.quiet_ms after sway was last free to draw (the frame event: while
- * glassine-epdd-desktop holds a frame the quiet is not the apps') and did not, that region
- * goes through the pass without the band, as a FRAME marked TRUE.
  * Content hints (GLASSINE_EPD_CAP_HINT): what an app said a commit of its
  * surface is (glassine_ink_surface_v1.set_content) goes with the FRAME of the
  * output commit that shows it: the kind in FRAME's stride, the surface's place
  * as one more rect. Only that commit's own FRAME carries it, and only if its
  * damage reaches into that place; the true frames, the whole-picture resends
- * and a reconnect never do. A page frame goes through the pass without the
- * band: its damage is the true picture at once and leaves band.pend. */
+ * and a reconnect never do. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
@@ -137,13 +125,6 @@ struct epd_backend {
         bool failed;                    /* (logged once) */
     } lut;
     struct epd_pass pass;               /* the table pass (GLASSINE_EPD_PACK=0: not on 4-pixel views) */
-    struct {                            /* the dead band (GLASSINE_EPD_CAP_BAND; lut.on only) */
-        int t;                          /* 0: off */
-        int quiet_ms;
-        struct wlr_buffer *acc;         /* the accepted picture: our last target, held (t > 0) */
-        pixman_region32_t pend;         /* damage since the last true picture */
-        struct wl_event_source *timer;
-    } band;
     struct {                            /* the pointer: a copy of wlroots' sprite in a memfd */
         int fd;                         /* -1: none yet */
         uint8_t *map;
@@ -251,18 +232,17 @@ static void unlock_at(struct epd_backend *be, int i, bool presented)
 }
 
 static void lut_set(struct epd_backend *be, uint32_t tag, const uint8_t *lut);
-static void band_set(struct epd_backend *be, int t, int quiet_ms);
 
 /* a frame to glassine-epdd-desktop; nrect 0 = the whole buffer. Locks the buffer until DONE.
- * flags: FRAME's offset (GLASSINE_EPD_FRAME_TRUE). hint: what the app said the frame is
+ * hint: what the app said the frame is
  * (GLASSINE_EPD_HINT_*, 0: nothing), where: its place, the rect after the damage (r must
  * then leave room: n < GLASSINE_EPD_MAXRECT). false: not sent (its present event is sent
  * as not presented) */
 static bool send_frame(struct epd_backend *be, struct epd_buf *eb, const struct glassine_epd_rect *r, int n,
-                       uint32_t commit_seq, uint32_t flags, uint32_t hint, const struct wlr_box *where)
+                       uint32_t commit_seq, uint32_t hint, const struct wlr_box *where)
 {
     if (be->fd < 0 || (!eb->sent && !send_buf(be, eb))) { present(be, commit_seq, false); return false; }
-    struct glassine_epd_msg m = { .type = GLASSINE_EPD_FRAME, .id = eb->id, .seq = ++be->seq, .nrect = n, .format = eb->tag, .offset = flags };
+    struct glassine_epd_msg m = { .type = GLASSINE_EPD_FRAME, .id = eb->id, .seq = ++be->seq, .nrect = n, .format = eb->tag };
     memcpy(m.rect, r, n * sizeof *r);
     if (hint && where && n < GLASSINE_EPD_MAXRECT) {
         m.stride = hint;
@@ -294,10 +274,7 @@ static int on_sock(int fd, uint32_t mask, void *data)
             if ((size_t)n >= offsetof(struct glassine_epd_msg, rect) + 256) lut_set(be, m.id, (const uint8_t *)m.rect);
             continue;
         }
-        if (m.type == GLASSINE_EPD_BAND) {
-            band_set(be, (int)m.seq, (int)m.width);
-            continue;
-        }
+        if (m.type == GLASSINE_EPD_BAND) continue;      /* (retired: an older glassine-epdd-desktop's dead band, ignored) */
         if (m.type != GLASSINE_EPD_DONE) continue;
         for (int i = 0; i < be->nlocked; i++)
             if (be->locked[i].seq == m.seq) { unlock_at(be, i, true); break; }
@@ -329,15 +306,13 @@ static void try_connect(struct epd_backend *be)
     const char *lum = getenv("GLASSINE_EPD_GREY_LUM");
     struct glassine_epd_msg hello = { .type = GLASSINE_EPD_HELLO,
         .seq = GLASSINE_EPD_CAP_NEXT | GLASSINE_EPD_CAP_HINT | (be->grey && lum && *lum && strcmp(lum, "0") ? GLASSINE_EPD_CAP_LUM : 0) |
-               (be->lut.on ? GLASSINE_EPD_CAP_GAMMA | GLASSINE_EPD_CAP_BAND : 0) };
+               (be->lut.on ? GLASSINE_EPD_CAP_GAMMA : 0) };
     send_msg(be, &hello, -1);
     for (int i = 0; i < MAXBUF; i++) if (be->bufs[i].b) send_buf(be, &be->bufs[i]);
     be->cur.fd_sent = false;
     if (be->cur.fd >= 0) { cursor_send(be, true); cursor_send(be, false); }    /* the pointer as it is */
-    /* (banded greys left in our last target: the true picture instead) */
-    if (pixman_region32_not_empty(&be->band.pend) && lut_frame_whole(be)) return;
     if (be->out && be->out->front && be->out->base.enabled &&   /* the current picture, whole */
-        send_frame(be, be->out->front, NULL, 0, be->out->base.commit_seq, 0, 0, NULL)) {
+        send_frame(be, be->out->front, NULL, 0, be->out->base.commit_seq, 0, NULL)) {
         be->out->waiting = true;
         wl_event_source_timer_update(be->out->frame_timer, DONE_TIMEOUT_MS);
     }
@@ -360,7 +335,6 @@ static void disconnect(struct epd_backend *be, const char *why)
     be->fd = -1;
     while (be->nlocked) unlock_at(be, 0, false);
     for (int i = 0; i < MAXBUF; i++) be->bufs[i].sent = false;
-    band_set(be, 0, 0);                 /* (the next glassine-epdd-desktop says what it wants; band.pend stays) */
     if (be->out && be->out->waiting) wl_event_source_timer_update(be->out->frame_timer, NOCONSUMER_MS);
     wl_event_source_timer_update(be->retry, RETRY_MS);
 }
@@ -408,20 +382,11 @@ static void lut_set(struct epd_backend *be, uint32_t tag, const uint8_t *lut)
     lut_frame_whole(be);
 }
 
-/* the accepted picture is now b (or none); t 0: none is ever held */
-static void band_accept(struct epd_backend *be, struct wlr_buffer *b)
-{
-    if (b == be->band.acc) return;
-    if (b) wlr_buffer_lock(b);
-    if (be->band.acc) wlr_buffer_unlock(be->band.acc);
-    be->band.acc = b;
-}
-
 /* src (sway's buffer) through the table into one of our targets, over damage
- * + what that target missed; banded: with the dead band, if on. Returns it
+ * + what that target missed. Returns it
  * still acquired (the caller unlocks it after send_frame); NULL: not possible
  * (the caller sends src as it is) */
-static struct epd_buf *lut_pass(struct epd_backend *be, struct wlr_buffer *src, const pixman_region32_t *damage, bool banded)
+static struct epd_buf *lut_pass(struct epd_backend *be, struct wlr_buffer *src, const pixman_region32_t *damage)
 {
     struct wlr_output *wo = be->out ? &be->out->base : NULL;
     if (!be->lut.tag || !wo || !wo->allocator) return NULL;
@@ -441,9 +406,7 @@ static struct epd_buf *lut_pass(struct epd_backend *be, struct wlr_buffer *src, 
     pixman_region32_init(&reg);
     wlr_damage_ring_add(&be->lut.ring, damage);
     wlr_damage_ring_rotate_buffer(&be->lut.ring, dst, &reg);
-    bool ok = false;
-    /* (no accepted picture yet: this one draws plain and becomes it) */
-    ok = epd_pass_run(&be->pass, src, dst, be->band.acc, be->band.t, banded, &reg);
+    bool ok = epd_pass_run(&be->pass, src, dst, &reg);
     pixman_region32_fini(&reg);
     if (!ok) {
         wlr_damage_ring_add_whole(&be->lut.ring);     /* (that target is now unknown) */
@@ -451,15 +414,10 @@ static struct epd_buf *lut_pass(struct epd_backend *be, struct wlr_buffer *src, 
         goto fail;
     }
     eb->tag = be->lut.tag;
-    if (be->band.t > 0) band_accept(be, dst);
     return eb;
 fail:
     if (!be->lut.failed) wlr_log(WLR_ERROR, "glassine-epd: the gamma pass failed: sway's frames go as they are");
     be->lut.failed = true;
-    if (be->band.t > 0) {               /* the accepted picture misses this frame: start over */
-        band_accept(be, NULL);
-        wlr_damage_ring_add_whole(&be->lut.ring);
-    }
     return NULL;
 }
 
@@ -472,19 +430,18 @@ static void lut_hold(struct epd_backend *be, struct wlr_buffer *src)
     be->lut.src = src;
 }
 
-/* the whole picture through the table (true: no band); false: not possible */
+/* the whole picture through the table; false: not possible */
 static bool lut_frame_whole(struct epd_backend *be)
 {
     struct epd_output *o = be->out;
     if (!o || !o->base.enabled || !be->lut.src || be->fd < 0) return false;
     pixman_region32_t all;
     pixman_region32_init_rect(&all, 0, 0, be->w, be->h);
-    struct epd_buf *eb = lut_pass(be, be->lut.src, &all, false);
+    struct epd_buf *eb = lut_pass(be, be->lut.src, &all);
     pixman_region32_fini(&all);
     if (!eb) return false;
-    pixman_region32_clear(&be->band.pend);
     o->front = eb;
-    if (send_frame(be, eb, NULL, 0, o->base.commit_seq, 0, 0, NULL)) {
+    if (send_frame(be, eb, NULL, 0, o->base.commit_seq, 0, NULL)) {
         o->waiting = true;
         wl_event_source_timer_update(o->frame_timer, DONE_TIMEOUT_MS);
     }
@@ -506,52 +463,6 @@ static int region_rects(const pixman_region32_t *reg, struct glassine_epd_rect *
     return n;
 }
 
-/* ---- the dead band -------------------------------------------------------------------- */
-/* the frame event went out (or T changed): the quiet starts */
-static void band_arm(struct epd_backend *be, int ms)
-{
-    if (be->band.timer && pixman_region32_not_empty(&be->band.pend))
-        wl_event_source_timer_update(be->band.timer, ms > 0 ? ms : 1);
-}
-
-/* the quiet is over: band.pend without the band, as a true frame. While a
- * frame is out, not now (its answer's frame event arms the quiet again) */
-static int band_quiet(void *data)
-{
-    struct epd_backend *be = data;
-    struct epd_output *o = be->out;
-    if (!o || o->waiting || !o->base.enabled || !be->lut.src || be->fd < 0 || !be->lut.tag ||
-        !pixman_region32_not_empty(&be->band.pend)) return 0;
-    struct epd_buf *eb = lut_pass(be, be->lut.src, &be->band.pend, false);
-    if (!eb) return 0;
-    struct glassine_epd_rect r[GLASSINE_EPD_MAXRECT];
-    int n = region_rects(&be->band.pend, r);
-    o->front = eb;
-    if (send_frame(be, eb, r, n, o->base.commit_seq, GLASSINE_EPD_FRAME_TRUE, 0, NULL)) {
-        pixman_region32_clear(&be->band.pend);
-        o->waiting = true;
-        wl_event_source_timer_update(o->frame_timer, DONE_TIMEOUT_MS);
-    } else band_arm(be, be->band.quiet_ms);
-    wlr_buffer_unlock(eb->b);
-    return 0;
-}
-
-/* T from glassine-epdd-desktop. A new T starts over: the accepted picture is let go (the
- * next frame draws plain and becomes it, T 0: nothing is held any more), and
- * what the old T may have kept comes true at the next quiet (at once if sway
- * is not drawing) */
-static void band_set(struct epd_backend *be, int t, int quiet_ms)
-{
-    if (!be->lut.on) return;
-    t = t < 0 ? 0 : t > GLASSINE_EPD_BAND_MAX ? GLASSINE_EPD_BAND_MAX : t;
-    be->band.quiet_ms = quiet_ms > 0 ? quiet_ms : 125;
-    if (t == be->band.t) return;
-    wlr_log(WLR_INFO, "glassine-epd: dead band T %d, quiet %d ms", t, be->band.quiet_ms);
-    be->band.t = t;
-    band_accept(be, NULL);
-    band_arm(be, 1);
-}
-
 /* ---- the output --------------------------------------------------------------------- */
 static const uint32_t SUPPORTED = WLR_OUTPUT_STATE_BACKEND_OPTIONAL | WLR_OUTPUT_STATE_BUFFER |
                                   WLR_OUTPUT_STATE_ENABLED | WLR_OUTPUT_STATE_MODE;
@@ -562,7 +473,6 @@ static void frame_now(struct epd_backend *be)
     if (!o || !o->waiting) return;
     o->waiting = false;
     wl_event_source_timer_update(o->frame_timer, 0);
-    band_arm(be, be->band.quiet_ms);
     wlr_output_send_frame(&o->base);
 }
 
@@ -672,19 +582,8 @@ static bool output_commit(struct wlr_output *wo, const struct wlr_output_state *
                                        !pixman_region32_not_empty((pixman_region32_t *)&st->damage))) {
         pixman_region32_t all;
         pixman_region32_init_rect(&all, 0, 0, be->w, be->h);
-        /* the band compares with what is on the panel: not across a new
-         * transform or size of the desktop (that frame draws plain) */
-        if (st->committed & (WLR_OUTPUT_STATE_TRANSFORM | WLR_OUTPUT_STATE_SCALE | WLR_OUTPUT_STATE_MODE | WLR_OUTPUT_STATE_ENABLED))
-            band_accept(be, NULL);
         const pixman_region32_t *dmg = st->committed & WLR_OUTPUT_STATE_DAMAGE ? &st->damage : &all;
-        /* a page (the app said so): no band, its damage is the true picture at once */
-        bool page = hint == GLASSINE_EPD_HINT_PAGE;
-        eb = lb = lut_pass(be, st->buffer, dmg, !page);
-        if (be->band.t > 0) {           /* (a timer of the last gap: this frame ends it, frame_now arms the next) */
-            if (page && lb) pixman_region32_subtract(&be->band.pend, &be->band.pend, dmg);
-            else pixman_region32_union(&be->band.pend, &be->band.pend, dmg);
-            wl_event_source_timer_update(be->band.timer, 0);
-        }
+        eb = lb = lut_pass(be, st->buffer, dmg);
         pixman_region32_fini(&all);
     }
     if (!eb) eb = track(be, st->buffer);
@@ -708,7 +607,7 @@ static bool output_commit(struct wlr_output *wo, const struct wlr_output_state *
         }
     }
     o->waiting = true;
-    bool sent = be->fd >= 0 ? send_frame(be, eb, r, n, commit_seq, 0, hint, &o->hint_box) : (present(be, commit_seq, false), false);
+    bool sent = be->fd >= 0 ? send_frame(be, eb, r, n, commit_seq, hint, &o->hint_box) : (present(be, commit_seq, false), false);
     if (lb) wlr_buffer_unlock(lb->b);   /* (our acquire: locked by send_frame until DONE, or free again) */
     wl_event_source_timer_update(o->frame_timer, sent ? DONE_TIMEOUT_MS : NOCONSUMER_MS);
     return true;
@@ -877,9 +776,6 @@ static void backend_destroy(struct wlr_backend *b)
     if (be->out) wlr_output_destroy(&be->out->base);
     disconnect(be, "backend destroyed");
     lut_hold(be, NULL);
-    band_accept(be, NULL);
-    pixman_region32_fini(&be->band.pend);
-    if (be->band.timer) wl_event_source_remove(be->band.timer);
     if (be->lut.sc) wlr_swapchain_destroy(be->lut.sc);
     epd_pass_finish(&be->pass);
     wlr_damage_ring_finish(&be->lut.ring);
@@ -966,9 +862,7 @@ struct wlr_backend *glassine_epd_backend_create(struct wl_event_loop *loop)
     if (sz) sscanf(sz, "%dx%d", &be->w, &be->h);
     be->retry = wl_event_loop_add_timer(loop, retry_connect, be);
     wlr_damage_ring_init(&be->lut.ring);
-    pixman_region32_init(&be->band.pend);
     wl_list_init(&be->pass.views);
-    be->band.timer = wl_event_loop_add_timer(loop, band_quiet, be);
     static const uint32_t fmts[] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888 };
     for (int i = 0; i < 2; i++) {
         wlr_drm_format_set_add(&be->fmt_dmabuf, fmts[i], DRM_FORMAT_MOD_LINEAR);
