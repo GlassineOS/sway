@@ -34,6 +34,18 @@ diff --git a/include/wlr/render/gles2.h b/include/wlr/render/gles2.h
  /* Glassine: inside a lut pass, the pack variant: the source and the
   * target are 4-pixel RGBA8 views (ABGR8888, a quarter of the width) of the R8 buffers, so a
   * fragment maps 4 bytes through the table at once; the bytes come out
+diff --git a/include/wlr/render/swapchain.h b/include/wlr/render/swapchain.h
+--- a/include/wlr/render/swapchain.h
++++ b/include/wlr/render/swapchain.h
+@@ -5,7 +5,7 @@
+ #include <wayland-server-core.h>
+ #include <wlr/render/drm_format_set.h>
+ 
+-#define WLR_SWAPCHAIN_CAP 4
++#define WLR_SWAPCHAIN_CAP 6
+ 
+ struct wlr_swapchain_slot {
+ 	struct wlr_buffer *buffer;
 diff --git a/include/wlr/types/wlr_scene.h b/include/wlr/types/wlr_scene.h
 --- a/include/wlr/types/wlr_scene.h
 +++ b/include/wlr/types/wlr_scene.h

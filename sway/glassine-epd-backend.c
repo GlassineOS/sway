@@ -79,8 +79,8 @@
 #include "glassine-epd-pass.h"
 #include "glassine-epd-output-proto.h"
 
-#define MAXBUF 12                       /* sway's swapchain + ours (the gamma) */
-#define MAXLOCK 3
+#define MAXBUF 14                       /* sway's swapchain + ours (the gamma) */
+#define MAXLOCK 5                       /* (sway's swapchain has 6 slots with the fold, wlroots 0012: the oldest given back only past those) */
 #define DONE_TIMEOUT_MS 2000
 #define NOCONSUMER_MS 100
 #define RETRY_MS 1000
@@ -120,6 +120,11 @@ struct epd_backend {
     uint32_t next_id, seq;
     struct epd_locked locked[MAXLOCK + 1];
     int nlocked;
+    struct {                            /* GLASSINE_EPD_STATS=1: what the output did, logged every 32 commits */
+        bool on;
+        unsigned commits, whole, giveback, maxlocked, redraws, tagged;
+        unsigned long px;
+    } stats;
     struct wlr_drm_format_set fmt_dmabuf, fmt_shm;     /* the primary formats */
     struct wlr_drm_format_set fmt_cursor;              /* ARGB8888 LINEAR (dma-buf cursor buffers) */
     bool grey;                          /* R8 frames in panel order */
@@ -262,8 +267,10 @@ static bool send_frame(struct epd_backend *be, struct epd_buf *eb, const struct 
     if (!send_msg(be, &m, -1)) { present(be, commit_seq, false); return false; }
     wlr_buffer_lock(eb->b);
     be->locked[be->nlocked++] = (struct epd_locked){ eb, m.seq, commit_seq };
+    if ((unsigned)be->nlocked > be->stats.maxlocked) be->stats.maxlocked = be->nlocked;
     if (be->nlocked > MAXLOCK) {
         wlr_log(WLR_INFO, "glassine-epd: %d frames unanswered, giving the oldest back", be->nlocked);
+        be->stats.giveback++;
         unlock_at(be, 0, false);
     }
     return true;
@@ -389,6 +396,7 @@ static void lut_set(struct epd_backend *be, uint32_t tag, const uint8_t *lut)
         be->lut.tag = ok ? tag : 0;
         wlr_gles2_renderer_glassine_fold(be->lut.r, ok);
         be->lut.redraw = true;                  /* (every pixel under the new table) */
+        be->stats.redraws++;
         if (be->out) wlr_output_schedule_frame(&be->out->base);
         return;
     }
@@ -627,6 +635,19 @@ static bool output_commit(struct wlr_output *wo, const struct wlr_output_state *
             n = 1;
         }
     }
+    if (be->stats.on) {
+        long area = 0;
+        for (int k = 0; k < n; k++) area += (long)r[k].w * r[k].h;
+        be->stats.commits++;
+        be->stats.px += n ? area : (unsigned long)be->w * be->h;
+        be->stats.whole += !n || area >= (long)be->w * be->h * 9 / 10;
+        be->stats.tagged += eb->tag != 0;
+        if (be->stats.commits % 32 == 0) {
+            wlr_log(WLR_INFO, "glassine-epd stats: %u commits, %u whole (>= 90%%), mean damage %lu px, %u tagged, locked max %u, given back %u, table redraws %u",
+                    be->stats.commits, be->stats.whole, be->stats.px / be->stats.commits, be->stats.tagged, be->stats.maxlocked,
+                    be->stats.giveback, be->stats.redraws);
+        }
+    }
     o->waiting = true;
     bool sent = be->fd >= 0 ? send_frame(be, eb, r, n, commit_seq, hint, &o->hint_box) : (present(be, commit_seq, false), false);
     if (lb) wlr_buffer_unlock(lb->b);   /* (our acquire: locked by send_frame until DONE, or free again) */
@@ -851,6 +872,8 @@ void glassine_epd_backend_renderer(struct wlr_backend *b, void *data)
     const char *ga = getenv("GLASSINE_EPD_GAMMA");
     be->lut.r = r;
     be->lut.on = !(ga && !strcmp(ga, "0"));
+    const char *st = getenv("GLASSINE_EPD_STATS");
+    be->stats.on = st && *st && strcmp(st, "0");
     const char *fo = getenv("GLASSINE_EPD_FOLD");
     be->lut.fold = be->lut.on && !(fo && !strcmp(fo, "0"));
     const char *pk = getenv("GLASSINE_EPD_PACK");
