@@ -324,6 +324,10 @@ static int output_repaint_timer_handler(void *data) {
 	};
 
 	struct wlr_scene_output *scene_output = output->scene_output;
+	/* Glassine: the table the compositing applies changed: every pixel again */
+	if (glassine_epd_output_take_redraw(output->wlr_output)) {
+		wlr_scene_output_damage_whole(scene_output);
+	}
 	if (!wlr_scene_output_needs_frame(scene_output)) {
 		/* Glassine: what an app said about a commit that changed nothing here is void */
 		struct wlr_box none;

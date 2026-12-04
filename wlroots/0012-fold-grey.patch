@@ -1,0 +1,406 @@
+diff --git a/include/render/gles2.h b/include/render/gles2.h
+--- a/include/render/gles2.h
++++ b/include/render/gles2.h
+@@ -81,6 +81,7 @@ struct wlr_gles2_renderer {
+ 			GLint proj;
+ 			GLint color;
+ 			GLint grey;
++			GLint glassine_lut;
+ 			GLint pos_attrib;
+ 		} quad;
+ 		struct wlr_gles2_tex_shader tex_rgba;
+@@ -97,6 +98,8 @@ struct wlr_gles2_renderer {
+ 	struct {
+ 		GLuint tex;
+ 		bool on;
++		bool fold;	/* the table inside the compositing shaders (glassine_fold) */
++		uint8_t table[256];	/* the table, as the texture has it (the clear's value) */
+ 		bool pack;	/* the pack pass (glassine_pack_pass) */
+ 		int pack_mask;	/* its channels written, bits 0..3 = R, G, B, A (glassine_pack_mask) */
+ 	} glassine_lut;
+diff --git a/include/wlr/render/gles2.h b/include/wlr/render/gles2.h
+--- a/include/wlr/render/gles2.h
++++ b/include/wlr/render/gles2.h
+@@ -40,6 +40,12 @@ GLuint wlr_gles2_renderer_get_buffer_fbo(struct wlr_renderer *renderer, struct w
+  * lut[the source's red byte]: the grey output's final pass (glassine-epd backend) */
+ bool wlr_gles2_renderer_glassine_set_lut(struct wlr_renderer *renderer, const uint8_t lut[256]);
+ void wlr_gles2_renderer_glassine_lut_pass(struct wlr_renderer *renderer, bool on);
++/* Glassine: the fold. While on (and a table is set), every draw into an R8 target writes the
++ * table's value of the grey q of the un-premultiplied colour, premultiplied again, so the
++ * composited picture needs no separate table pass: opaque pixels are the table over q; a
++ * translucent pixel blends table values. A whole-target clear writes the table over q too.
++ * Off by default; not combined with lut_pass (that one wins) */
++void wlr_gles2_renderer_glassine_fold(struct wlr_renderer *renderer, bool on);
+ /* Glassine: inside a lut pass, the pack variant: the source and the
+  * target are 4-pixel RGBA8 views (ABGR8888, a quarter of the width) of the R8 buffers, so a
+  * fragment maps 4 bytes through the table at once; the bytes come out
+diff --git a/include/wlr/render/swapchain.h b/include/wlr/render/swapchain.h
+--- a/include/wlr/render/swapchain.h
++++ b/include/wlr/render/swapchain.h
+@@ -5,7 +5,7 @@
+ #include <wayland-server-core.h>
+ #include <wlr/render/drm_format_set.h>
+ 
+-#define WLR_SWAPCHAIN_CAP 4
++#define WLR_SWAPCHAIN_CAP 6
+ 
+ struct wlr_swapchain_slot {
+ 	struct wlr_buffer *buffer;
+diff --git a/include/wlr/types/wlr_scene.h b/include/wlr/types/wlr_scene.h
+--- a/include/wlr/types/wlr_scene.h
++++ b/include/wlr/types/wlr_scene.h
+@@ -666,6 +666,12 @@ struct wlr_scene_output_state_options {
+  */
+ bool wlr_scene_output_needs_frame(struct wlr_scene_output *scene_output);
+ 
++/**
++ * Glassine: damage the whole output (and schedule a frame): the next frame redraws everything
++ * and its commit damage is the whole buffer.
++ */
++void wlr_scene_output_damage_whole(struct wlr_scene_output *scene_output);
++
+ /**
+  * Render and commit an output.
+  */
+diff --git a/render/gles2/pass.c b/render/gles2/pass.c
+--- a/render/gles2/pass.c
++++ b/render/gles2/pass.c
+@@ -1,3 +1,4 @@
++#include <math.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <assert.h>
+@@ -22,6 +23,31 @@ static float glassine_grey_mode(void) {
+ 	return m;
+ }
+ 
++/* Glassine: the fold's table is in the shaders while the pass writes an R8 target (grey > 0) and
++ * the old table pass (glassine_lut.on) is not running */
++static bool glassine_fold_on(const struct wlr_gles2_renderer *renderer, float grey) {
++	return renderer->glassine_lut.fold && renderer->glassine_lut.tex && !renderer->glassine_lut.on && grey > 0.0f;
++}
++
++/* the fold's value (0..1) for an opaque colour, as the shaders give it (the whole-target clear) */
++static float glassine_fold_clear(const struct wlr_gles2_renderer *renderer, float grey, const struct wlr_render_color *c) {
++	int q;
++	if (grey < 1.5f) {
++		int r = (int)floorf(fminf(fmaxf(c->r, 0.0f), 1.0f) * 255.0f + 0.5f);
++		int g = (int)floorf(fminf(fmaxf(c->g, 0.0f), 1.0f) * 255.0f + 0.5f);
++		int b = (int)floorf(fminf(fmaxf(c->b, 0.0f), 1.0f) * 255.0f + 0.5f);
++		q = (77 * r + 150 * g + 29 * b) / 256;
++	} else {
++		float v[3] = { c->r, c->g, c->b }, lin[3];
++		for (int i = 0; i < 3; i++) {
++			float x = fminf(fmaxf(v[i], 0.0f), 1.0f);
++			lin[i] = x * (0.0606473f + x * (0.3613274f + x * (0.8895456f - 0.3115203f * x)));
++		}
++		q = (int)floorf(sqrtf(0.2126f * lin[0] + 0.7152f * lin[1] + 0.0722f * lin[2]) * 255.0f + 0.5f);
++	}
++	return renderer->glassine_lut.table[q < 0 ? 0 : q > 255 ? 255 : q] / 255.0f;
++}
++
+ #define MAX_QUADS 86 // 4kb
+ 
+ static const struct wlr_render_pass_impl render_pass_impl;
+@@ -260,13 +286,14 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
+ 	/* the pack pass: two 4-pixel RGBA8 views of R8 buffers, 4 bytes a fragment (grey 5, tex_rgba only) */
+ 	bool glassine_pack = renderer->glassine_lut.pack && texture->target == GL_TEXTURE_2D && texture->has_alpha;
+ 	bool glassine_lut = renderer->glassine_lut.on && renderer->glassine_lut.tex && (pass->grey > 0.0f || glassine_pack);
+-	if (glassine_lut) {	/* Glassine: the grey output's final pass (wlr_gles2_renderer_glassine_lut_pass) */
++	bool glassine_fold = !glassine_lut && glassine_fold_on(renderer, pass->grey);
++	if (glassine_lut || glassine_fold) {	/* Glassine: the grey output's final pass (wlr_gles2_renderer_glassine_lut_pass), or the fold */
+ 		glActiveTexture(GL_TEXTURE1);
+ 		glBindTexture(GL_TEXTURE_2D, renderer->glassine_lut.tex);
+ 		glActiveTexture(GL_TEXTURE0);
+ 		glUniform1i(shader->glassine_lut, 1);
+ 	}
+-	glUniform1f(shader->grey, glassine_pack && glassine_lut ? 5.0f : glassine_lut ? 3.0f : pass->grey);
++	glUniform1f(shader->grey, glassine_pack && glassine_lut ? 5.0f : glassine_lut ? 3.0f : glassine_fold ? pass->grey + 10.0f : pass->grey);
+ 	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
+ 	set_tex_matrix(shader->tex_proj, options->transform, &src_fbox);
+ 
+@@ -280,7 +307,7 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
+ 	if (pack_mask != 15) {
+ 		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+ 	}
+-	if (glassine_lut) {
++	if (glassine_lut || glassine_fold) {
+ 		glActiveTexture(GL_TEXTURE1);
+ 		glBindTexture(GL_TEXTURE_2D, 0);
+ 		glActiveTexture(GL_TEXTURE0);
+@@ -307,15 +334,32 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
+ 			box.x == 0 && box.y == 0 &&
+ 			box.width == wlr_buffer->width &&
+ 			box.height == wlr_buffer->height) {
+-		glClearColor(color->r, color->g, color->b, color->a);
++		if (glassine_fold_on(renderer, pass->grey)) {
++			float g = glassine_fold_clear(renderer, pass->grey, color);
++			glClearColor(g, g, g, 1.0f);
++		} else {
++			glClearColor(color->r, color->g, color->b, color->a);
++		}
+ 		glClear(GL_COLOR_BUFFER_BIT);
+ 	} else {
+ 		setup_blending(blend_mode);
+ 		glUseProgram(renderer->shaders.quad.program);
+ 		set_proj_matrix(renderer->shaders.quad.proj, pass->projection_matrix, &box);
+ 		glUniform4f(renderer->shaders.quad.color, color->r, color->g, color->b, color->a);
+-		glUniform1f(renderer->shaders.quad.grey, pass->grey);
++		bool glassine_fold = glassine_fold_on(renderer, pass->grey);
++		if (glassine_fold) {
++			glActiveTexture(GL_TEXTURE1);
++			glBindTexture(GL_TEXTURE_2D, renderer->glassine_lut.tex);
++			glActiveTexture(GL_TEXTURE0);
++			glUniform1i(renderer->shaders.quad.glassine_lut, 1);
++		}
++		glUniform1f(renderer->shaders.quad.grey, glassine_fold ? pass->grey + 10.0f : pass->grey);
+ 		render(&box, options->clip, renderer->shaders.quad.pos_attrib);
++		if (glassine_fold) {
++			glActiveTexture(GL_TEXTURE1);
++			glBindTexture(GL_TEXTURE_2D, 0);
++			glActiveTexture(GL_TEXTURE0);
++		}
+ 	}
+ 
+ 	pop_gles2_debug(renderer);
+diff --git a/render/gles2/renderer.c b/render/gles2/renderer.c
+--- a/render/gles2/renderer.c
++++ b/render/gles2/renderer.c
+@@ -1,4 +1,5 @@
+ #include <assert.h>
++#include <string.h>
+ #include <drm_fourcc.h>
+ #include <GLES2/gl2.h>
+ #include <GLES2/gl2ext.h>
+@@ -206,9 +207,10 @@ bool wlr_gles2_renderer_glassine_set_lut(struct wlr_renderer *wlr_renderer, cons
+ 		return false;
+ 	}
+ 	push_gles2_debug(renderer);
+-	if (!renderer->glassine_lut.tex) {
+-		glGenTextures(1, &renderer->glassine_lut.tex);
+-	}
++	/* a new texture for each table: every draw may be reading the old one (on the Adreno a
++	 * busy texture's upload can be lost); GL frees the old one when its draws are done */
++	GLuint old_tex = renderer->glassine_lut.tex;
++	glGenTextures(1, &renderer->glassine_lut.tex);
+ 	glBindTexture(GL_TEXTURE_2D, renderer->glassine_lut.tex);
+ 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+ 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+@@ -218,12 +220,20 @@ bool wlr_gles2_renderer_glassine_set_lut(struct wlr_renderer *wlr_renderer, cons
+ 	glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, 256, 1, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, lut);
+ 	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+ 	glBindTexture(GL_TEXTURE_2D, 0);
++	if (old_tex) {
++		glDeleteTextures(1, &old_tex);
++	}
+ 	pop_gles2_debug(renderer);
+ 	bool ok = glGetError() == GL_NO_ERROR;
++	memcpy(renderer->glassine_lut.table, lut, 256);
+ 	wlr_egl_restore_context(&prev_ctx);
+ 	return ok;
+ }
+ 
++void wlr_gles2_renderer_glassine_fold(struct wlr_renderer *wlr_renderer, bool on) {
++	gles2_get_renderer(wlr_renderer)->glassine_lut.fold = on;
++}
++
+ void wlr_gles2_renderer_glassine_lut_pass(struct wlr_renderer *wlr_renderer, bool on) {
+ 	gles2_get_renderer(wlr_renderer)->glassine_lut.on = on;
+ }
+@@ -683,6 +693,7 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
+ 	renderer->shaders.quad.proj = glGetUniformLocation(prog, "proj");
+ 	renderer->shaders.quad.color = glGetUniformLocation(prog, "color");
+ 	renderer->shaders.quad.grey = glGetUniformLocation(prog, "grey");
++	renderer->shaders.quad.glassine_lut = glGetUniformLocation(prog, "glassine_lut");
+ 	renderer->shaders.quad.pos_attrib = glGetAttribLocation(prog, "pos");
+ 
+ 	renderer->shaders.tex_rgba.program = prog =
+diff --git a/render/gles2/shaders/quad.frag b/render/gles2/shaders/quad.frag
+--- a/render/gles2/shaders/quad.frag
++++ b/render/gles2/shaders/quad.frag
+@@ -9,7 +9,11 @@ varying vec2 v_texcoord;
+ uniform vec4 color;
+ 
+ uniform float grey;
++uniform sampler2D glassine_lut;
+ 
++/* The fold (grey 11 / 12 = 10 + the formula, with the table set by glassine_fold): the same q, then
++ * lut[q] of the un-premultiplied colour, premultiplied again: an opaque pixel is the table over q,
++ * as the separate table pass gave it; a translucent one blends the table's values, not q. */
+ /* Glassine (e-ink): an R8 render target gets the grey value q, as glassine-epdd-desktop
+  * computes it (epd-grey.h). grey 1: luma, (77 r + 150 g + 29 b) >> 8 of the
+  * 8-bit channels: exact for opaque pixels, and linear, so blending grey ==
+@@ -21,8 +25,9 @@ vec4 glassine_out(vec4 c) {
+ 	if (grey < 0.5) {
+ 		return c;
+ 	}
++	float m = grey > 9.5 ? grey - 10.0 : grey;
+ 	float l;
+-	if (grey < 1.5) {
++	if (m < 1.5) {
+ 		l = floor(dot(floor(c.rgb * 255.0 + 0.5), vec3(77.0, 150.0, 29.0)) / 256.0) / 255.0;
+ 	} else {
+ 		/* a quartic for the sRGB decode, 0 and 1 exact: the grey is within one value of
+@@ -32,6 +37,12 @@ vec4 glassine_out(vec4 c) {
+ 			s * (0.8895456 - 0.3115203 * s)));
+ 		l = sqrt(dot(lin, vec3(0.2126, 0.7152, 0.0722))) * c.a;
+ 	}
++	if (grey > 9.5) {	/* grey 11 / 12 (the fold): the table over q of the un-premultiplied colour, then premultiplied again */
++		float a = c.a;
++		float i = floor(min(l / max(a, 0.001), 1.0) * 255.0 + 0.5);
++		float g = texture2D(glassine_lut, vec2((i + 0.5) / 256.0, 0.5)).r * a;
++		return vec4(g, g, g, a);
++	}
+ 	return vec4(l, l, l, c.a);
+ }
+ 
+diff --git a/render/gles2/shaders/tex_external.frag b/render/gles2/shaders/tex_external.frag
+--- a/render/gles2/shaders/tex_external.frag
++++ b/render/gles2/shaders/tex_external.frag
+@@ -13,6 +13,9 @@ uniform float alpha;
+ uniform float grey;
+ uniform sampler2D glassine_lut;
+ 
++/* The fold (grey 11 / 12 = 10 + the formula, with the table set by glassine_fold): the same q, then
++ * lut[q] of the un-premultiplied colour, premultiplied again: an opaque pixel is the table over q,
++ * as the separate table pass gave it; a translucent one blends the table's values, not q. */
+ /* Glassine (e-ink): an R8 render target gets the grey value q, as glassine-epdd-desktop
+  * computes it (epd-grey.h). grey 1: luma, (77 r + 150 g + 29 b) >> 8 of the
+  * 8-bit channels: exact for opaque pixels, and linear, so blending grey ==
+@@ -24,13 +27,14 @@ vec4 glassine_out(vec4 c) {
+ 	if (grey < 0.5) {
+ 		return c;
+ 	}
+-	if (grey > 2.5) {	/* grey 3 (Note Air 1): an R8 source's byte through the gamma table */
++	if (grey > 2.5 && grey < 9.5) {	/* grey 3 (Note Air 1): an R8 source's byte through the gamma table */
+ 		float i = floor(c.r * 255.0 + 0.5);
+ 		float g = texture2D(glassine_lut, vec2((i + 0.5) / 256.0, 0.5)).r;
+ 		return vec4(g, g, g, 1.0);
+ 	}
++	float m = grey > 9.5 ? grey - 10.0 : grey;
+ 	float l;
+-	if (grey < 1.5) {
++	if (m < 1.5) {
+ 		l = floor(dot(floor(c.rgb * 255.0 + 0.5), vec3(77.0, 150.0, 29.0)) / 256.0) / 255.0;
+ 	} else {
+ 		/* a quartic for the sRGB decode, 0 and 1 exact: the grey is within one value of
+@@ -40,6 +44,12 @@ vec4 glassine_out(vec4 c) {
+ 			s * (0.8895456 - 0.3115203 * s)));
+ 		l = sqrt(dot(lin, vec3(0.2126, 0.7152, 0.0722))) * c.a;
+ 	}
++	if (grey > 9.5) {	/* grey 11 / 12 (the fold): the table over q of the un-premultiplied colour, then premultiplied again */
++		float a = c.a;
++		float i = floor(min(l / max(a, 0.001), 1.0) * 255.0 + 0.5);
++		float g = texture2D(glassine_lut, vec2((i + 0.5) / 256.0, 0.5)).r * a;
++		return vec4(g, g, g, a);
++	}
+ 	return vec4(l, l, l, c.a);
+ }
+ 
+diff --git a/render/gles2/shaders/tex_rgba.frag b/render/gles2/shaders/tex_rgba.frag
+--- a/render/gles2/shaders/tex_rgba.frag
++++ b/render/gles2/shaders/tex_rgba.frag
+@@ -11,6 +11,9 @@ uniform float alpha;
+ uniform float grey;
+ uniform sampler2D glassine_lut;
+ 
++/* The fold (grey 11 / 12 = 10 + the formula, with the table set by glassine_fold): the same q, then
++ * lut[q] of the un-premultiplied colour, premultiplied again: an opaque pixel is the table over q,
++ * as the separate table pass gave it; a translucent one blends the table's values, not q. */
+ /* Glassine (e-ink): an R8 render target gets the grey value q, as glassine-epdd-desktop
+  * computes it (epd-grey.h). grey 1: luma, (77 r + 150 g + 29 b) >> 8 of the
+  * 8-bit channels: exact for opaque pixels, and linear, so blending grey ==
+@@ -22,19 +25,20 @@ vec4 glassine_out(vec4 c) {
+ 	if (grey < 0.5) {
+ 		return c;
+ 	}
+-	if (grey > 4.5) {	/* grey 5: 4 bytes of an R8 source (an RGBA8 view), each as grey 3 */
++	if (grey > 4.5 && grey < 9.5) {	/* grey 5: 4 bytes of an R8 source (an RGBA8 view), each as grey 3 */
+ 		return vec4(texture2D(glassine_lut, vec2((floor(c.r * 255.0 + 0.5) + 0.5) / 256.0, 0.5)).r,
+ 			texture2D(glassine_lut, vec2((floor(c.g * 255.0 + 0.5) + 0.5) / 256.0, 0.5)).r,
+ 			texture2D(glassine_lut, vec2((floor(c.b * 255.0 + 0.5) + 0.5) / 256.0, 0.5)).r,
+ 			texture2D(glassine_lut, vec2((floor(c.a * 255.0 + 0.5) + 0.5) / 256.0, 0.5)).r);
+ 	}
+-	if (grey > 2.5) {	/* grey 3 (Note Air 1): an R8 source's byte through the gamma table */
++	if (grey > 2.5 && grey < 9.5) {	/* grey 3 (Note Air 1): an R8 source's byte through the gamma table */
+ 		float i = floor(c.r * 255.0 + 0.5);
+ 		float g = texture2D(glassine_lut, vec2((i + 0.5) / 256.0, 0.5)).r;
+ 		return vec4(g, g, g, 1.0);
+ 	}
++	float m = grey > 9.5 ? grey - 10.0 : grey;
+ 	float l;
+-	if (grey < 1.5) {
++	if (m < 1.5) {
+ 		l = floor(dot(floor(c.rgb * 255.0 + 0.5), vec3(77.0, 150.0, 29.0)) / 256.0) / 255.0;
+ 	} else {
+ 		/* a quartic for the sRGB decode, 0 and 1 exact: the grey is within one value of
+@@ -44,6 +48,12 @@ vec4 glassine_out(vec4 c) {
+ 			s * (0.8895456 - 0.3115203 * s)));
+ 		l = sqrt(dot(lin, vec3(0.2126, 0.7152, 0.0722))) * c.a;
+ 	}
++	if (grey > 9.5) {	/* grey 11 / 12 (the fold): the table over q of the un-premultiplied colour, then premultiplied again */
++		float a = c.a;
++		float i = floor(min(l / max(a, 0.001), 1.0) * 255.0 + 0.5);
++		float g = texture2D(glassine_lut, vec2((i + 0.5) / 256.0, 0.5)).r * a;
++		return vec4(g, g, g, a);
++	}
+ 	return vec4(l, l, l, c.a);
+ }
+ 
+diff --git a/render/gles2/shaders/tex_rgbx.frag b/render/gles2/shaders/tex_rgbx.frag
+--- a/render/gles2/shaders/tex_rgbx.frag
++++ b/render/gles2/shaders/tex_rgbx.frag
+@@ -11,6 +11,9 @@ uniform float alpha;
+ uniform float grey;
+ uniform sampler2D glassine_lut;
+ 
++/* The fold (grey 11 / 12 = 10 + the formula, with the table set by glassine_fold): the same q, then
++ * lut[q] of the un-premultiplied colour, premultiplied again: an opaque pixel is the table over q,
++ * as the separate table pass gave it; a translucent one blends the table's values, not q. */
+ /* Glassine (e-ink): an R8 render target gets the grey value q, as glassine-epdd-desktop
+  * computes it (epd-grey.h). grey 1: luma, (77 r + 150 g + 29 b) >> 8 of the
+  * 8-bit channels: exact for opaque pixels, and linear, so blending grey ==
+@@ -22,13 +25,14 @@ vec4 glassine_out(vec4 c) {
+ 	if (grey < 0.5) {
+ 		return c;
+ 	}
+-	if (grey > 2.5) {	/* grey 3 (Note Air 1): an R8 source's byte through the gamma table */
++	if (grey > 2.5 && grey < 9.5) {	/* grey 3 (Note Air 1): an R8 source's byte through the gamma table */
+ 		float i = floor(c.r * 255.0 + 0.5);
+ 		float g = texture2D(glassine_lut, vec2((i + 0.5) / 256.0, 0.5)).r;
+ 		return vec4(g, g, g, 1.0);
+ 	}
++	float m = grey > 9.5 ? grey - 10.0 : grey;
+ 	float l;
+-	if (grey < 1.5) {
++	if (m < 1.5) {
+ 		l = floor(dot(floor(c.rgb * 255.0 + 0.5), vec3(77.0, 150.0, 29.0)) / 256.0) / 255.0;
+ 	} else {
+ 		/* a quartic for the sRGB decode, 0 and 1 exact: the grey is within one value of
+@@ -38,6 +42,12 @@ vec4 glassine_out(vec4 c) {
+ 			s * (0.8895456 - 0.3115203 * s)));
+ 		l = sqrt(dot(lin, vec3(0.2126, 0.7152, 0.0722))) * c.a;
+ 	}
++	if (grey > 9.5) {	/* grey 11 / 12 (the fold): the table over q of the un-premultiplied colour, then premultiplied again */
++		float a = c.a;
++		float i = floor(min(l / max(a, 0.001), 1.0) * 255.0 + 0.5);
++		float g = texture2D(glassine_lut, vec2((i + 0.5) / 256.0, 0.5)).r * a;
++		return vec4(g, g, g, a);
++	}
+ 	return vec4(l, l, l, c.a);
+ }
+ 
+diff --git a/types/scene/wlr_scene.c b/types/scene/wlr_scene.c
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -569,6 +569,10 @@ static void scene_output_damage_whole(struct wlr_scene_output *scene_output) {
+ 	pixman_region32_fini(&damage);
+ }
+ 
++void wlr_scene_output_damage_whole(struct wlr_scene_output *scene_output) {
++	scene_output_damage_whole(scene_output);
++}
++
+ static void scene_damage_outputs(struct wlr_scene *scene, const pixman_region32_t *damage) {
+ 	if (pixman_region32_empty(damage)) {
+ 		return;

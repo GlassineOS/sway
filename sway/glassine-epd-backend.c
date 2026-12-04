@@ -23,15 +23,24 @@
  * the frames; both go to glassine-epdd-desktop (CURSOR_IMG / CURSOR_POS), which stamps the
  * sprite into what it reads and paints it fast where it moves.
  * The gamma (GLASSINE_EPD_CAP_GAMMA; GLASSINE_EPD_GAMMA=0: off): on the grey
- * output glassine-epdd-desktop's gamma table is applied on the GPU, not by its CPU. It
- * cannot go into the compositing shaders (the curve is not linear: blended
- * edges and translucent pixels would be wrong), so each commit's buffer gets
+ * output glassine-epdd-desktop's gamma table is applied on the GPU, not by its CPU. With
+ * GLASSINE_EPD_FOLD=0 it does not go into the compositing shaders (the curve is not
+ * linear: translucent pixels would differ), so each commit's buffer gets
  * a final pass over its damage (+ what our own target missed since it was
  * last drawn: a damage ring) into one of our own R8 buffers (a swapchain from
  * the output's allocator), and that one goes to glassine-epdd-desktop with the table's
  * tag in FRAME. sway's buffer is held until the next commit (a new table
  * redraws the whole picture from it), not until DONE. Any failure: sway's
  * buffer goes as before, tag 0, and glassine-epdd-desktop applies the table itself.
+ * The fold (default; GLASSINE_EPD_FOLD=0: the separate pass above): the table goes into the
+ * compositing shaders themselves (wlroots 0012), so sway's own buffer is the final picture and
+ * goes out with the table's tag: no pass, no second swapchain, no damage ring of ours. A
+ * buffer may carry a tag only if every pixel of it was drawn under that table, so each
+ * change (the first table, a new one, a failed upload) makes sway redraw the whole output
+ * (glassine_epd_output_take_redraw, in sway's repaint) and its commit's damage is the whole
+ * picture; frames of the old table that the daemon has not read are dropped by it as stale.
+ * A buffer not composited by sway (direct scan-out) goes with tag 0. Opaque pixels are
+ * exactly what the pass gave; a translucent pixel blends table values, not greys.
  * Content hints (GLASSINE_EPD_CAP_HINT): what an app said a commit of its
  * surface is (glassine_ink_surface_v1.set_content) goes with the FRAME of the
  * output commit that shows it: the kind in FRAME's stride, the surface's place
@@ -70,8 +79,8 @@
 #include "glassine-epd-pass.h"
 #include "glassine-epd-output-proto.h"
 
-#define MAXBUF 12                       /* sway's swapchain + ours (the gamma) */
-#define MAXLOCK 3
+#define MAXBUF 14                       /* sway's swapchain + ours (the gamma) */
+#define MAXLOCK 5                       /* (sway's swapchain has 6 slots with the fold, wlroots 0012: the oldest given back only past those) */
 #define DONE_TIMEOUT_MS 2000
 #define NOCONSUMER_MS 100
 #define RETRY_MS 1000
@@ -111,6 +120,11 @@ struct epd_backend {
     uint32_t next_id, seq;
     struct epd_locked locked[MAXLOCK + 1];
     int nlocked;
+    struct {                            /* GLASSINE_EPD_STATS=1: what the output did, logged every 32 commits */
+        bool on;
+        unsigned commits, whole, giveback, maxlocked, redraws, tagged;
+        unsigned long px;
+    } stats;
     struct wlr_drm_format_set fmt_dmabuf, fmt_shm;     /* the primary formats */
     struct wlr_drm_format_set fmt_cursor;              /* ARGB8888 LINEAR (dma-buf cursor buffers) */
     bool grey;                          /* R8 frames in panel order */
@@ -123,6 +137,8 @@ struct epd_backend {
         struct wlr_damage_ring ring;
         struct wlr_buffer *src;         /* sway's last committed buffer, held */
         bool failed;                    /* (logged once) */
+        bool fold;                      /* the table is applied inside sway's compositing (GLASSINE_EPD_FOLD) */
+        bool redraw;                    /* sway redraws the whole output (the table changed) */
     } lut;
     struct epd_pass pass;               /* the table pass (GLASSINE_EPD_PACK=0: not on 4-pixel views) */
     struct {                            /* the pointer: a copy of wlroots' sprite in a memfd */
@@ -251,8 +267,10 @@ static bool send_frame(struct epd_backend *be, struct epd_buf *eb, const struct 
     if (!send_msg(be, &m, -1)) { present(be, commit_seq, false); return false; }
     wlr_buffer_lock(eb->b);
     be->locked[be->nlocked++] = (struct epd_locked){ eb, m.seq, commit_seq };
+    if ((unsigned)be->nlocked > be->stats.maxlocked) be->stats.maxlocked = be->nlocked;
     if (be->nlocked > MAXLOCK) {
         wlr_log(WLR_INFO, "glassine-epd: %d frames unanswered, giving the oldest back", be->nlocked);
+        be->stats.giveback++;
         unlock_at(be, 0, false);
     }
     return true;
@@ -372,6 +390,16 @@ static struct epd_buf *track(struct epd_backend *be, struct wlr_buffer *b)
 static void lut_set(struct epd_backend *be, uint32_t tag, const uint8_t *lut)
 {
     if (!be->lut.on || !tag || tag == be->lut.tag) return;
+    if (be->lut.fold) {
+        bool ok = wlr_gles2_renderer_glassine_set_lut(be->lut.r, lut);
+        if (!ok) wlr_log(WLR_ERROR, "glassine-epd: gamma table: the GL upload failed, glassine-epdd-desktop applies it");
+        be->lut.tag = ok ? tag : 0;
+        wlr_gles2_renderer_glassine_fold(be->lut.r, ok);
+        be->lut.redraw = true;                  /* (every pixel under the new table) */
+        be->stats.redraws++;
+        if (be->out) wlr_output_schedule_frame(&be->out->base);
+        return;
+    }
     if (!wlr_gles2_renderer_glassine_set_lut(be->lut.r, lut)) {
         wlr_log(WLR_ERROR, "glassine-epd: gamma table: the GL upload failed, glassine-epdd-desktop applies it");
         be->lut.tag = 0;
@@ -576,9 +604,9 @@ static bool output_commit(struct wlr_output *wo, const struct wlr_output_state *
     }
     if (!(st->committed & WLR_OUTPUT_STATE_BUFFER)) return true;
     uint32_t commit_seq = wo->commit_seq + 1;
-    if (be->lut.on) lut_hold(be, st->buffer);
+    if (be->lut.on && !be->lut.fold) lut_hold(be, st->buffer);
     struct epd_buf *eb = NULL, *lb = NULL;
-    if (be->lut.on && be->lut.tag && !(st->committed & WLR_OUTPUT_STATE_DAMAGE &&
+    if (be->lut.on && !be->lut.fold && be->lut.tag && !(st->committed & WLR_OUTPUT_STATE_DAMAGE &&
                                        !pixman_region32_not_empty((pixman_region32_t *)&st->damage))) {
         pixman_region32_t all;
         pixman_region32_init_rect(&all, 0, 0, be->w, be->h);
@@ -588,7 +616,8 @@ static bool output_commit(struct wlr_output *wo, const struct wlr_output_state *
     }
     if (!eb) eb = track(be, st->buffer);
     if (!eb) { present(be, commit_seq, false); return true; }
-    if (!lb) eb->tag = 0;
+    if (be->lut.fold) eb->tag = be->lut.tag && wo->swapchain && wlr_swapchain_has_buffer(wo->swapchain, st->buffer) ? be->lut.tag : 0;
+    else if (!lb) eb->tag = 0;
     o->front = eb;
     struct glassine_epd_rect r[GLASSINE_EPD_MAXRECT];
     int n = 0;
@@ -604,6 +633,19 @@ static bool output_commit(struct wlr_output *wo, const struct wlr_output_state *
             const pixman_box32_t *e = pixman_region32_extents((pixman_region32_t *)&st->damage);
             r[0] = (struct glassine_epd_rect){ e->x1, e->y1, e->x2 - e->x1, e->y2 - e->y1 };
             n = 1;
+        }
+    }
+    if (be->stats.on) {
+        long area = 0;
+        for (int k = 0; k < n; k++) area += (long)r[k].w * r[k].h;
+        be->stats.commits++;
+        be->stats.px += n ? area : (unsigned long)be->w * be->h;
+        be->stats.whole += !n || area >= (long)be->w * be->h * 9 / 10;
+        be->stats.tagged += eb->tag != 0;
+        if (be->stats.commits % 32 == 0) {
+            wlr_log(WLR_INFO, "glassine-epd stats: %u commits, %u whole (>= 90%%), mean damage %lu px, %u tagged, locked max %u, given back %u, table redraws %u",
+                    be->stats.commits, be->stats.whole, be->stats.px / be->stats.commits, be->stats.tagged, be->stats.maxlocked,
+                    be->stats.giveback, be->stats.redraws);
         }
     }
     o->waiting = true;
@@ -830,11 +872,25 @@ void glassine_epd_backend_renderer(struct wlr_backend *b, void *data)
     const char *ga = getenv("GLASSINE_EPD_GAMMA");
     be->lut.r = r;
     be->lut.on = !(ga && !strcmp(ga, "0"));
+    const char *st = getenv("GLASSINE_EPD_STATS");
+    be->stats.on = st && *st && strcmp(st, "0");
+    const char *fo = getenv("GLASSINE_EPD_FOLD");
+    be->lut.fold = be->lut.on && !(fo && !strcmp(fo, "0"));
     const char *pk = getenv("GLASSINE_EPD_PACK");
-    epd_pass_init(&be->pass, r, be->lut.on && !(pk && !strcmp(pk, "0")));
+    epd_pass_init(&be->pass, r, be->lut.on && !be->lut.fold && !(pk && !strcmp(pk, "0")));
     /* (the ring clips to the buffer it rotates to: wlroots 0.20 has no bounds) */
-    wlr_log(WLR_INFO, "glassine-epd: grey output, R8 %dx%d, transform %d, gamma on the GPU %s, pack pass %s", be->w, be->h, be->transform,
-            be->lut.on ? "offered" : "off (GLASSINE_EPD_GAMMA=0)", be->pass.pack_on ? "on" : "off");
+    wlr_log(WLR_INFO, "glassine-epd: grey output, R8 %dx%d, transform %d, gamma on the GPU %s%s, pack pass %s", be->w, be->h, be->transform,
+            be->lut.on ? "offered" : "off (GLASSINE_EPD_GAMMA=0)", be->lut.fold ? ", folded into the composition" : "",
+            be->pass.pack_on ? "on" : "off");
+}
+
+bool glassine_epd_output_take_redraw(struct wlr_output *wo)
+{
+    if (wo->impl != &output_impl && wo->impl != &output_impl_swcursor) return false;
+    struct epd_output *o = wl_container_of(wo, o, base);
+    bool r = o->be->lut.redraw;
+    o->be->lut.redraw = false;
+    return r;
 }
 
 bool glassine_epd_output_grey(struct wlr_output *wo, enum wl_output_transform *t)

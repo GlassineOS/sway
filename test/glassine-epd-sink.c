@@ -123,10 +123,11 @@ int main(int argc, char **argv)
     double gamma = 0;
     int band_t = 0, band_q = 125, change_at = 0, change_t = 0;
     const char *sock = GLASSINE_EPD_SOCK, *dir = NULL;
-    int delay = 0, maxf = 0, c;
-    while ((c = getopt(argc, argv, "s:d:o:n:g:b:q:c:")) != -1) {
+    int delay = 0, maxf = 0, keep = 0, c;
+    while ((c = getopt(argc, argv, "s:d:o:n:g:b:q:c:k:")) != -1) {
         if (c == 's') sock = optarg;
         else if (c == 'd') delay = atoi(optarg);
+        else if (c == 'k') keep = atoi(optarg);
         else if (c == 'o') dir = optarg;
         else if (c == 'n') maxf = atoi(optarg);
         else if (c == 'g') gamma = atof(optarg);
@@ -148,12 +149,31 @@ int main(int argc, char **argv)
         if (fd < 0) continue;
         printf("glassine-epd-sink: backend connected\n");
         double last_done = now_ms();
+        struct { uint32_t id, seq; double due; } pend[64];
+        int npend = 0;
         for (;;) {
             struct glassine_epd_msg m;
             union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr a; } ctl;
             struct iovec iov = { &m, sizeof m };
             memset(&m, 0, sizeof m);
             struct msghdr mh = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = ctl.b, .msg_controllen = sizeof ctl.b };
+            /* -k MS: a daemon with NEXT: the frame is answered NEXT at once and DONE MS later (its buffer
+             * is held meanwhile, as a kept frame is); due DONEs go out while waiting for the next message */
+            for (;;) {
+                double wait = -1;
+                for (int k = 0; k < npend; k++) {
+                    double left = pend[k].due - now_ms();
+                    if (left <= 0) {
+                        struct glassine_epd_msg d = { .type = GLASSINE_EPD_DONE, .id = pend[k].id, .seq = pend[k].seq };
+                        send(fd, &d, offsetof(struct glassine_epd_msg, rect), MSG_NOSIGNAL);
+                        pend[k--] = pend[--npend];
+                        continue;
+                    }
+                    if (wait < 0 || left < wait) wait = left;
+                }
+                struct pollfd pf = { fd, POLLIN, 0 };
+                if (poll(&pf, 1, wait < 0 ? -1 : (int)wait + 1) > 0) break;
+            }
             ssize_t n = recvmsg(fd, &mh, 0);
             if (n <= 0) { printf("glassine-epd-sink: backend gone\n"); break; }
             int rfd = -1;
@@ -205,6 +225,12 @@ int main(int argc, char **argv)
                     snprintf(name, sizeof name, "frame-%04u.ppm", m.seq);
                     dump(dir, name, i);
                     dump(dir, "last.ppm", i);
+                }
+                if (keep) {
+                    struct glassine_epd_msg nx = { .type = GLASSINE_EPD_NEXT, .id = m.id, .seq = m.seq };
+                    send(fd, &nx, offsetof(struct glassine_epd_msg, rect), MSG_NOSIGNAL);
+                    if (npend < 64) pend[npend++] = (typeof(pend[0])){ m.id, m.seq, now_ms() + keep };
+                    continue;
                 }
                 if (delay) usleep(delay * 1000);
                 struct glassine_epd_msg d = { .type = GLASSINE_EPD_DONE, .id = m.id, .seq = m.seq };

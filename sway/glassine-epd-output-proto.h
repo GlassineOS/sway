@@ -34,7 +34,8 @@
  * luminance q (epd-grey.h), not luma
  * GLASSINE_EPD_CAP_GAMMA : the grey output applies
  * glassine-epdd-desktop's gamma table on the GPU (LUT below): a final pass over
- * each frame's damage into the backend's own R8 buffers
+ * each frame's damage into the backend's own R8 buffers, or (the fold) inside
+ * sway's compositing, so its own buffers are the final picture
  * GLASSINE_EPD_CAP_BAND : retired (the dead band is gone): the backend
  * never offers it
  * GLASSINE_EPD_CAP_HINT : its FRAMEs carry the apps' content
