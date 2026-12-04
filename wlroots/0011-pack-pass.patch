@@ -1,10 +1,10 @@
 diff --git a/include/render/gles2.h b/include/render/gles2.h
 --- a/include/render/gles2.h
 +++ b/include/render/gles2.h
-@@ -101,6 +101,8 @@ struct wlr_gles2_renderer {
+@@ -97,6 +97,8 @@ struct wlr_gles2_renderer {
+ 	struct {
+ 		GLuint tex;
  		bool on;
- 		struct wlr_texture *acc;	/* the dead band: the accepted picture (band_pass) */
- 		int t;
 +		bool pack;	/* the pack pass (glassine_pack_pass) */
 +		int pack_mask;	/* its channels written, bits 0..3 = R, G, B, A (glassine_pack_mask) */
  	} glassine_lut;
@@ -13,13 +13,13 @@ diff --git a/include/render/gles2.h b/include/render/gles2.h
 diff --git a/include/wlr/render/gles2.h b/include/wlr/render/gles2.h
 --- a/include/wlr/render/gles2.h
 +++ b/include/wlr/render/gles2.h
-@@ -45,6 +45,14 @@ void wlr_gles2_renderer_glassine_lut_pass(struct wlr_renderer *renderer, bool on
-  * the target, never the target itself). acc NULL or t 0: off. An external-only
-  * texture on either side: off too, that draw is the plain table */
- void wlr_gles2_renderer_glassine_band_pass(struct wlr_renderer *renderer, struct wlr_texture *acc, int t);
-+/* Glassine: inside a lut pass, the pack variant: the source, the accepted picture and the
+@@ -40,6 +40,14 @@ GLuint wlr_gles2_renderer_get_buffer_fbo(struct wlr_renderer *renderer, struct w
+  * lut[the source's red byte]: the grey output's final pass (glassine-epd backend) */
+ bool wlr_gles2_renderer_glassine_set_lut(struct wlr_renderer *renderer, const uint8_t lut[256]);
+ void wlr_gles2_renderer_glassine_lut_pass(struct wlr_renderer *renderer, bool on);
++/* Glassine: inside a lut pass, the pack variant: the source and the
 + * target are 4-pixel RGBA8 views (ABGR8888, a quarter of the width) of the R8 buffers, so a
-+ * fragment maps 4 bytes through the table (and the band) at once; the bytes come out
++ * fragment maps 4 bytes through the table at once; the bytes come out
 + * as they would from the plain pass. Needs a texture with alpha (ABGR8888) as the source */
 +void wlr_gles2_renderer_glassine_pack_pass(struct wlr_renderer *renderer, bool on);
 +/* Glassine: in the pack pass, the channels (bits 0..3: R, G, B, A = pixels 0..3 of the texel) a draw
@@ -31,27 +31,22 @@ diff --git a/include/wlr/render/gles2.h b/include/wlr/render/gles2.h
 diff --git a/render/gles2/pass.c b/render/gles2/pass.c
 --- a/render/gles2/pass.c
 +++ b/render/gles2/pass.c
-@@ -257,7 +257,9 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
+@@ -257,19 +257,29 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
  
  	glUniform1i(shader->tex, 0);
  	glUniform1f(shader->alpha, alpha);
 -	bool glassine_lut = renderer->glassine_lut.on && renderer->glassine_lut.tex && pass->grey > 0.0f;
-+	/* the pack pass: three 4-pixel RGBA8 views of R8 buffers, 4 bytes a fragment (grey 5, tex_rgba only) */
++	/* the pack pass: two 4-pixel RGBA8 views of R8 buffers, 4 bytes a fragment (grey 5, tex_rgba only) */
 +	bool glassine_pack = renderer->glassine_lut.pack && texture->target == GL_TEXTURE_2D && texture->has_alpha;
 +	bool glassine_lut = renderer->glassine_lut.on && renderer->glassine_lut.tex && (pass->grey > 0.0f || glassine_pack);
  	if (glassine_lut) {	/* Glassine: the grey output's final pass (wlr_gles2_renderer_glassine_lut_pass) */
  		glActiveTexture(GL_TEXTURE1);
  		glBindTexture(GL_TEXTURE_2D, renderer->glassine_lut.tex);
-@@ -281,13 +283,24 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
  		glActiveTexture(GL_TEXTURE0);
- 		glUniform1i(shader->glassine_acc, 2);
- 		glUniform1f(shader->glassine_t, (float)renderer->glassine_lut.t);
-+	} else if (glassine_lut) {
-+		/* no band: the uniform keeps its last value in the program, and grey 5 reads it */
-+		glUniform1f(shader->glassine_t, 0.0f);
+ 		glUniform1i(shader->glassine_lut, 1);
  	}
--	glUniform1f(shader->grey, glassine_band ? 4.0f : glassine_lut ? 3.0f : pass->grey);
-+	glUniform1f(shader->grey, glassine_pack && glassine_lut ? 5.0f : glassine_band ? 4.0f : glassine_lut ? 3.0f : pass->grey);
+-	glUniform1f(shader->grey, glassine_lut ? 3.0f : pass->grey);
++	glUniform1f(shader->grey, glassine_pack && glassine_lut ? 5.0f : glassine_lut ? 3.0f : pass->grey);
  	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
  	set_tex_matrix(shader->tex_proj, options->transform, &src_fbox);
  
@@ -65,14 +60,14 @@ diff --git a/render/gles2/pass.c b/render/gles2/pass.c
 +	if (pack_mask != 15) {
 +		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 +	}
- 	if (glassine_band) {
- 		glActiveTexture(GL_TEXTURE2);
+ 	if (glassine_lut) {
+ 		glActiveTexture(GL_TEXTURE1);
  		glBindTexture(GL_TEXTURE_2D, 0);
 diff --git a/render/gles2/renderer.c b/render/gles2/renderer.c
 --- a/render/gles2/renderer.c
 +++ b/render/gles2/renderer.c
-@@ -234,6 +234,16 @@ void wlr_gles2_renderer_glassine_band_pass(struct wlr_renderer *wlr_renderer, st
- 	renderer->glassine_lut.t = t;
+@@ -228,6 +228,16 @@ void wlr_gles2_renderer_glassine_lut_pass(struct wlr_renderer *wlr_renderer, boo
+ 	gles2_get_renderer(wlr_renderer)->glassine_lut.on = on;
  }
  
 +void wlr_gles2_renderer_glassine_pack_pass(struct wlr_renderer *wlr_renderer, bool on) {
@@ -91,30 +86,15 @@ diff --git a/render/gles2/renderer.c b/render/gles2/renderer.c
 diff --git a/render/gles2/shaders/tex_rgba.frag b/render/gles2/shaders/tex_rgba.frag
 --- a/render/gles2/shaders/tex_rgba.frag
 +++ b/render/gles2/shaders/tex_rgba.frag
-@@ -20,10 +20,27 @@ uniform float glassine_t;
-  * root of the sRGB-decoded BT.709 luminance, of the un-premultiplied colour
-  * (then premultiplied again): within a value or two of glassine-epdd-desktop's integer
-  * form; a translucent colour's blend is a little off (not linear) */
-+/* one byte (i, as 0..255) of the pack pass through the table, then the dead band against a (the accepted byte) */
-+float glassine_px(float i, float a) {
-+	float g = texture2D(glassine_lut, vec2((i + 0.5) / 256.0, 0.5)).r;
-+	if (glassine_t > 0.5 && abs(floor(g * 255.0 + 0.5) - floor(a * 255.0 + 0.5)) < glassine_t) {
-+		g = a;
-+	}
-+	return g;
-+}
-+
- vec4 glassine_out(vec4 c) {
+@@ -22,6 +22,12 @@ vec4 glassine_out(vec4 c) {
  	if (grey < 0.5) {
  		return c;
  	}
-+	if (grey > 4.5) {	/* grey 5: 4 bytes of an R8 source (an RGBA8 view), each as grey 3 / 4 */
-+		vec4 a = vec4(0.0);
-+		if (glassine_t > 0.5) {
-+			a = texture2D(glassine_acc, v_texcoord);
-+		}
-+		return vec4(glassine_px(floor(c.r * 255.0 + 0.5), a.r), glassine_px(floor(c.g * 255.0 + 0.5), a.g),
-+			glassine_px(floor(c.b * 255.0 + 0.5), a.b), glassine_px(floor(c.a * 255.0 + 0.5), a.a));
++	if (grey > 4.5) {	/* grey 5: 4 bytes of an R8 source (an RGBA8 view), each as grey 3 */
++		return vec4(texture2D(glassine_lut, vec2((floor(c.r * 255.0 + 0.5) + 0.5) / 256.0, 0.5)).r,
++			texture2D(glassine_lut, vec2((floor(c.g * 255.0 + 0.5) + 0.5) / 256.0, 0.5)).r,
++			texture2D(glassine_lut, vec2((floor(c.b * 255.0 + 0.5) + 0.5) / 256.0, 0.5)).r,
++			texture2D(glassine_lut, vec2((floor(c.a * 255.0 + 0.5) + 0.5) / 256.0, 0.5)).r);
 +	}
  	if (grey > 2.5) {	/* grey 3 (Note Air 1): an R8 source's byte through the gamma table */
  		float i = floor(c.r * 255.0 + 0.5);

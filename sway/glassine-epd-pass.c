@@ -1,4 +1,4 @@
-/* The grey output's table pass (gamma table, dead band): src through the table into dst over a
+/* The grey output's table pass (gamma table): src through the table into dst over a
  * region, plain (a byte a fragment) or on 4-pixel RGBA8 views (glassine-epd-pass.h). */
 #define _GNU_SOURCE
 #include <stdlib.h>
@@ -19,8 +19,8 @@
  * The table pass reads and writes R8 buffers, a byte a fragment. A LINEAR R8 buffer whose
  * width and stride are multiples of 4 is also an ABGR8888 buffer of a quarter of the
  * width (bytes 0..3 = R, G, B, A = four neighbouring pixels): the pass then runs on those
- * views (wlroots 0011, grey 5), four bytes a fragment, each through the table and the
- * band exactly as the plain pass does. A rect is split at the texels: the whole ones in
+ * views (wlroots 0011, grey 5), four bytes a fragment, each through the table exactly
+ * as the plain pass does. A rect is split at the texels: the whole ones in
  * between are drawn as they are, a texel an edge cuts with a colour mask of the pixels in the
  * rect, so nothing outside the region is written. The plain pass runs only when a view
  * cannot be made or imported. */
@@ -80,13 +80,12 @@ static struct pack_view *pack_view_get(struct epd_pass *be, struct wlr_buffer *s
     return v;
 }
 
-/* the pass over reg (pixels) from src into dst, the dead band against acc (NULL: none).
+/* the pass over reg (pixels) from src into dst.
  * Each rect is split at the 4-pixel texels: the whole texels in between are drawn as they
  * are, the texel at an edge that only partly lies in the rect with a colour mask of the
  * channels (pixels) that do, so no pixel outside reg is ever written.
  * false: not done, nothing drawn (the plain pass runs); true: done, *ok is whether it worked */
-static bool pass_pack(struct epd_pass *be, struct wlr_buffer *src, struct wlr_buffer *dst, struct wlr_buffer *acc, int t, bool banded,
-                      const pixman_region32_t *reg, bool *ok)
+static bool pass_pack(struct epd_pass *be, struct wlr_buffer *src, struct wlr_buffer *dst, const pixman_region32_t *reg, bool *ok)
 {
     if (!be->pack_on || be->pack_failed || pixman_region32_empty((pixman_region32_t *)reg)) return false;
     pixman_region32_t pk[16];           /* texel columns by the mask: 15 whole texels, 1..14 the edge ones */
@@ -113,20 +112,16 @@ static bool pass_pack(struct epd_pass *be, struct wlr_buffer *src, struct wlr_bu
         }
         if (ia < ib) pixman_region32_union_rect(&pk[15], &pk[15], ia, b[i].y1, ib - ia, h);
     }
-    bool banding = banded && t > 0 && acc;
     struct pack_view *vs = pack_view_get(be, src);
     struct pack_view *vd = vs ? pack_view_get(be, dst) : NULL;
-    struct pack_view *va = vd && banding ? pack_view_get(be, acc) : NULL;
-    if (!vd || (banding && !va)) {
+    if (!vd) {
         for (int m = 0; m < 16; m++) pixman_region32_fini(&pk[m]);
         return false;
     }
     struct wlr_texture *ts = wlr_texture_from_buffer(be->r, &vs->base);
-    struct wlr_texture *ta = ts && banding ? wlr_texture_from_buffer(be->r, &va->base) : NULL;
-    struct wlr_render_pass *pass = ts && (ta || !banding) ? wlr_renderer_begin_buffer_pass(be->r, &vd->base, NULL) : NULL;
+    struct wlr_render_pass *pass = ts ? wlr_renderer_begin_buffer_pass(be->r, &vd->base, NULL) : NULL;
     if (!pass) {
         if (ts) wlr_texture_destroy(ts);
-        if (ta) wlr_texture_destroy(ta);
         for (int m = 0; m < 16; m++) pixman_region32_fini(&pk[m]);
         be->pack_failed = true;
         wlr_log(WLR_ERROR, "glassine-epd: the pack pass cannot import its views: the plain pass");
@@ -134,43 +129,35 @@ static bool pass_pack(struct epd_pass *be, struct wlr_buffer *src, struct wlr_bu
     }
     wlr_gles2_renderer_glassine_lut_pass(be->r, true);
     wlr_gles2_renderer_glassine_pack_pass(be->r, true);
-    if (ta) wlr_gles2_renderer_glassine_band_pass(be->r, ta, t);
     for (int m = 15; m > 0; m--) {
         if (pixman_region32_empty(&pk[m])) continue;
         wlr_gles2_renderer_glassine_pack_mask(be->r, m);
         wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
             .texture = ts, .clip = &pk[m], .blend_mode = WLR_RENDER_BLEND_MODE_NONE, .filter_mode = WLR_SCALE_FILTER_NEAREST });
     }
-    wlr_gles2_renderer_glassine_band_pass(be->r, NULL, 0);
     wlr_gles2_renderer_glassine_pack_pass(be->r, false);
     wlr_gles2_renderer_glassine_lut_pass(be->r, false);
     *ok = wlr_render_pass_submit(pass);
     for (int m = 0; m < 16; m++) pixman_region32_fini(&pk[m]);
-    if (ta) wlr_texture_destroy(ta);
     wlr_texture_destroy(ts);
     return true;
 }
 
 
 /* the plain pass */
-static bool pass_plain(struct epd_pass *be, struct wlr_buffer *src, struct wlr_buffer *dst, struct wlr_buffer *acc, int t,
-                       const pixman_region32_t *reg)
+static bool pass_plain(struct epd_pass *be, struct wlr_buffer *src, struct wlr_buffer *dst, const pixman_region32_t *reg)
 {
     bool ok = false;
     struct wlr_texture *tx = wlr_texture_from_buffer(be->r, src);
-    struct wlr_texture *at = tx && acc ? wlr_texture_from_buffer(be->r, acc) : NULL;
     struct wlr_render_pass *pass = tx ? wlr_renderer_begin_buffer_pass(be->r, dst, NULL) : NULL;
     if (pass) {
         wlr_gles2_renderer_glassine_lut_pass(be->r, true);
-        if (at) wlr_gles2_renderer_glassine_band_pass(be->r, at, t);
         wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
             .texture = tx, .clip = reg, .blend_mode = WLR_RENDER_BLEND_MODE_NONE,
             .filter_mode = WLR_SCALE_FILTER_NEAREST });
-        wlr_gles2_renderer_glassine_band_pass(be->r, NULL, 0);
-        wlr_gles2_renderer_glassine_lut_pass(be->r, false);
+            wlr_gles2_renderer_glassine_lut_pass(be->r, false);
         ok = wlr_render_pass_submit(pass);
     }
-    if (at) wlr_texture_destroy(at);
     if (tx) wlr_texture_destroy(tx);
     return ok;
 }
@@ -187,12 +174,10 @@ void epd_pass_finish(struct epd_pass *p)
     wl_list_for_each_safe(v, vt, &p->views, link) wlr_buffer_drop(&v->base);
 }
 
-bool epd_pass_run(struct epd_pass *p, struct wlr_buffer *src, struct wlr_buffer *dst, struct wlr_buffer *acc, int t, bool banded,
-                  const pixman_region32_t *reg)
+bool epd_pass_run(struct epd_pass *p, struct wlr_buffer *src, struct wlr_buffer *dst, const pixman_region32_t *reg)
 {
     bool ok = false;
-    struct wlr_buffer *accb = banded && t > 0 ? acc : NULL;     /* (none yet: this one draws plain) */
-    if (pass_pack(p, src, dst, accb, t, banded, reg, &ok)) { p->n_packed++; return ok; }
+    if (pass_pack(p, src, dst, reg, &ok)) { p->n_packed++; return ok; }
     p->n_plain++;
-    return pass_plain(p, src, dst, accb, t, reg);
+    return pass_plain(p, src, dst, reg);
 }

@@ -2,11 +2,11 @@
 # pack-seq-test.sh [TRIALS]: builds our wlroots (wlroots/setup.sh) and sway/glassine-epd-pass.c in an
 # Alpine 3.24 container with the host's render node (/dev/dri/renderD128, or RENDER_NODE), and runs
 # pack-seq-test.c: the table pass with and without the pack pass through the backend's sequences
-# (banded frames, true frame, T changes, page and whole frames), byte for byte. Exit 77: no GPU.
+# (frames over damage, whole frames), byte for byte. Exit 77: no GPU.
 set -eu
 D=$(cd "$(dirname "$0")" && pwd)
 NODE=${RENDER_NODE:-/dev/dri/renderD128}
-docker run --rm --device "$NODE" -e RENDER_NODE="$NODE" -e SEQ_DEBUG="${SEQ_DEBUG:-}" -v "$D/..":/s:ro alpine:3.24 sh -ec '
+docker run --rm --device "$NODE" -e RENDER_NODE="$NODE" -v "$D/..":/s:ro alpine:3.24 sh -ec '
 apk add -q build-base meson ninja pkgconf curl libdrm-dev mesa-dev mesa-dri-gallium mesa-egl mesa-gbm mesa-gles pixman-dev \
     wayland-dev wayland-protocols libinput-dev eudev-dev libxkbcommon-dev libseat-dev hwdata-dev libdisplay-info-dev \
     lcms2-dev linux-headers >/dev/null

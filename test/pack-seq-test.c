@@ -1,9 +1,8 @@
 /* pack-seq-test: the backend's table pass (glassine-epd-pass.c: epd_pass_run, the real wlroots GLES
  * renderer with our patches) with the packed pass on and off, through the sequences the backend
- * runs, byte for byte after every step: banded frames (T 8) with the target ring of two, the quiet
- * true frame over band.pend, T 8 -> 0 (the accepted picture is let go, pend stays) and back, a page
- * frame (no band), the whole-picture frame. The decisions around the pass (ring, pend, the
- * accepted picture) are the backend's, written out here.
+ * runs, byte for byte after every step: frames over damage with the target ring of two (each
+ * target also redraws what it missed), the whole-picture frame, a new table. The decisions around
+ * the pass (the ring) are the backend's, written out here.
  * pack-seq-test [TRIALS]; RENDER_NODE (default /dev/dri/renderD128); exit 77: no usable GPU */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -72,9 +71,7 @@ struct world {
     struct epd_pass pass;
     struct tb *src, *L[2];
     int cur;                         /* the target the next pass draws */
-    struct wlr_buffer *acc;          /* the accepted picture (NULL: none) */
-    int t;
-    pixman_region32_t pend, miss[2]; /* band.pend; what each target missed */
+    pixman_region32_t miss[2];       /* what each target missed */
 };
 
 static void w_init(struct world *w, struct wlr_renderer *r, bool pack)
@@ -88,12 +85,11 @@ static void w_init(struct world *w, struct wlr_renderer *r, bool pack)
     tb_io(w->L[0], z, true);
     tb_io(w->L[1], z, true);
     free(z);
-    pixman_region32_init(&w->pend);
     for (int i = 0; i < 2; i++) pixman_region32_init_rect(&w->miss[i], 0, 0, W, H);
 }
 
-/* lut_pass: damage + what the target missed; banded as asked */
-static void w_pass(struct world *w, const pixman_region32_t *dmg, bool banded)
+/* lut_pass: damage + what the target missed */
+static void w_pass(struct world *w, const pixman_region32_t *dmg)
 {
     int c = w->cur, o = !c;
     pixman_region32_t reg;
@@ -101,46 +97,22 @@ static void w_pass(struct world *w, const pixman_region32_t *dmg, bool banded)
     pixman_region32_union(&reg, &w->miss[c], dmg);
     pixman_region32_clear(&w->miss[c]);
     pixman_region32_union(&w->miss[o], &w->miss[o], dmg);
-    if (!epd_pass_run(&w->pass, &w->src->base, &w->L[c]->base, w->acc, w->t, banded, &reg)) { fprintf(stderr, "pass failed\n"); exit(1); }
+    if (!epd_pass_run(&w->pass, &w->src->base, &w->L[c]->base, &reg)) { fprintf(stderr, "pass failed\n"); exit(1); }
     pixman_region32_fini(&reg);
-    if (w->t > 0) w->acc = &w->L[c]->base;
     w->cur = o;
 }
 
-static void w_frame(struct world *w, const pixman_region32_t *dmg, bool page)
+static void w_frame(struct world *w, const pixman_region32_t *dmg)
 {
-    w_pass(w, dmg, !page);
-    if (w->t > 0) {
-        if (page) pixman_region32_subtract(&w->pend, &w->pend, dmg);
-        else pixman_region32_union(&w->pend, &w->pend, dmg);
-    }
-}
-
-static void w_true(struct world *w)       /* band_quiet */
-{
-    if (!pixman_region32_not_empty(&w->pend)) return;
-    pixman_region32_t p;
-    pixman_region32_init(&p);
-    pixman_region32_copy(&p, &w->pend);
-    w_pass(w, &p, false);
-    pixman_region32_clear(&w->pend);
-    pixman_region32_fini(&p);
+    w_pass(w, dmg);
 }
 
 static void w_whole(struct world *w)      /* lut_frame_whole */
 {
     pixman_region32_t all;
     pixman_region32_init_rect(&all, 0, 0, W, H);
-    w_pass(w, &all, false);
-    pixman_region32_clear(&w->pend);
+    w_pass(w, &all);
     pixman_region32_fini(&all);
-}
-
-static void w_set_t(struct world *w, int t)   /* band_set: the accepted picture is let go */
-{
-    if (t == w->t) return;
-    w->t = t;
-    w->acc = NULL;
 }
 
 int main(int argc, char **argv)
@@ -161,7 +133,6 @@ int main(int argc, char **argv)
         uint8_t *S = malloc((size_t)W * H), *a = malloc((size_t)W * H), *b = malloc((size_t)W * H), lut[256];
         int kind = rnd() % 3;
         for (int i = 0; i < 256; i++) lut[i] = kind == 0 ? rnd() : kind == 1 ? i : (uint8_t)(255.0 * __builtin_pow(i / 255.0, 1.8) + 0.5);
-        if (kind == 0) for (int i = 0; i < 256; i++) lut[i] = i * 3 / 4 + rnd() % 20;       /* near-monotone: the band bites */
         uint8_t lutbuf[256];
         memcpy(lutbuf, lut, 256);
         wlr_gles2_renderer_glassine_set_lut(r, lutbuf);
@@ -171,13 +142,10 @@ int main(int argc, char **argv)
         for (size_t i = 0; i < (size_t)W * H; i++) S[i] = rnd() % 3 ? 0xff : rnd();
         tb_io(w[0].src, S, true);
         tb_io(w[1].src, S, true);
-        const char *names[] = { "banded", "true", "T0", "T8", "page", "whole" };
+        const char *names[] = { "frame", "whole" };
         int steps = 24 + rnd() % 20;
         for (int st = 0; st < steps + 1; st++) {
-            int op = st == 0 ? 3 : st == 1 ? 5 : rnd() % 12;
-            op = op < 6 ? 0 : op < 8 ? 1 : op == 8 ? 2 : op == 9 ? 3 : op == 10 ? 4 : 5;
-            if (st == 0) op = 3;
-            if (st == 1) op = 5;
+            int op = st == 0 ? 1 : rnd() % 8 == 0;
             pixman_region32_t d;
             pixman_region32_init(&d);
             int nb = 1 + rnd() % 5;
@@ -187,7 +155,7 @@ int main(int argc, char **argv)
                 if (y + hh > H) hh = H - y;
                 pixman_region32_union_rect(&d, &d, x, y, ww, hh);
             }
-            if (op == 0 || op == 4) {       /* the picture changes inside the damage: by a little (the band holds it) or a lot */
+            if (op == 0) {                  /* the picture changes inside the damage: by a little or a lot */
                 int nr;
                 const pixman_box32_t *bx = pixman_region32_rectangles(&d, &nr);
                 int big = rnd() % 4 == 0;
@@ -200,21 +168,9 @@ int main(int argc, char **argv)
                 tb_io(w[0].src, S, true);
                 tb_io(w[1].src, S, true);
             }
-            if (getenv("SEQ_DEBUG") && *getenv("SEQ_DEBUG") && tr == 0) {
-                int nr; const pixman_box32_t *bx = pixman_region32_rectangles(&d, &nr);
-                fprintf(stderr, "step %d %s T %d acc %s pend %d:", st, names[op], w[1].t, w[1].acc ? "yes" : "no", pixman_region32_not_empty(&w[1].pend));
-                for (int i = 0; i < nr; i++) fprintf(stderr, " [%d,%d %d,%d]", bx[i].x1, bx[i].y1, bx[i].x2, bx[i].y2);
-                fprintf(stderr, "\n");
-            }
             for (int k = 0; k < 2; k++) {
-                switch (op) {
-                case 0: w_frame(&w[k], &d, false); break;
-                case 1: w_true(&w[k]); break;
-                case 2: w_set_t(&w[k], 0); break;
-                case 3: w_set_t(&w[k], 8); break;
-                case 4: w_frame(&w[k], &d, true); break;
-                case 5: w_whole(&w[k]); break;
-                }
+                if (op == 0) w_frame(&w[k], &d);
+                else w_whole(&w[k]);
             }
             for (int l = 0; l < 2; l++) {
                 tb_io(w[0].L[l], a, false);
@@ -232,7 +188,7 @@ int main(int argc, char **argv)
         npl += w[1].pass.n_plain;
         for (int k = 0; k < 2; k++) epd_pass_finish(&w[k].pass);
     }
-    /* a scroll with odd edges and band.pend never cleared: every pass is packed */
+    /* a scroll with odd edges: every pass is packed */
     {
         W = 1404; H = 40;
         struct world w[2];
@@ -240,14 +196,14 @@ int main(int argc, char **argv)
         w_init(&w[1], r, true);
         uint8_t *S = malloc((size_t)W * H), *a = malloc((size_t)W * H), *b = malloc((size_t)W * H);
         for (size_t i = 0; i < (size_t)W * H; i++) S[i] = rnd();
-        for (int k = 0; k < 2; k++) { w_set_t(&w[k], 8); w_whole(&w[k]); }
+        for (int k = 0; k < 2; k++) w_whole(&w[k]);
         pixman_region32_t d;
         pixman_region32_init_rect(&d, 3, 5, 997, 31);           /* 3..1000: edges in texels */
         for (int f = 0; f < 30; f++) {
             for (int y = 5; y < 36; y++) for (int x = 3; x < 1000; x++) S[(size_t)y * W + x] += (uint8_t)(rnd() % 7);
             tb_io(w[0].src, S, true);
             tb_io(w[1].src, S, true);
-            for (int k = 0; k < 2; k++) w_frame(&w[k], &d, false);
+            for (int k = 0; k < 2; k++) w_frame(&w[k], &d);
             for (int l = 0; l < 2; l++) {
                 tb_io(w[0].L[l], a, false);
                 tb_io(w[1].L[l], b, false);

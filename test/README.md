@@ -1,7 +1,6 @@
 # Host tests
 
-`glassine-epd-sink.c` stands in for the panel daemon. `host-test.sh` and `band-test.sh`
-(with `band-check.py`, `band-dots.py`, `glassine-band-client.c`) run this sway headless
+`glassine-epd-sink.c` stands in for the panel daemon. `host-test.sh` runs this sway headless
 and check what it sends.
 
 **Not ported yet.** These scripts still expect the tree they came from: they apply patches
@@ -11,17 +10,15 @@ from this repository until that's changed. `build-glassine.sh` does run.
 `pack-pass-test.sh [SHADERDIR] [TRIALS]` runs too, with the host's C compiler, EGL/GLES 3/GBM and a
 render node (exit 77: none): it runs the table pass of the grey output plain (a byte a fragment)
 and packed (four bytes a fragment on an RGBA8 view of a quarter of the width, wlroots 0011 and the
-backend's pack pass) over random tables (random, identity, gamma 1.8), dead band T 0, 4 and 8,
-random sources, accepted pictures and damage boxes, with the real shader sources, and compares
-the targets byte for byte: the damage's pixels for any accepted picture, and the whole target for
+backend's pack pass) over random tables (random, identity, gamma 1.8),
+random sources and damage boxes, with the real shader sources, and compares
+the targets byte for byte: the damage's pixels, and the whole target for
 the case the backend relies on (right outside the damage; the packed pass redraws whole columns of 4).
 
 `pack-seq-test.sh [TRIALS]` runs too (Docker, a render node): it builds our wlroots and
 `sway/glassine-epd-pass.c` (the backend's table pass) and runs the real GLES renderer with the pack
-pass on and off through the backend's sequences (banded frames over a target ring of two, the quiet true
-frame, T 8 -> 0 -> 8, page and whole-picture frames, damage and band.pend kept as the backend keeps them),
-comparing both targets byte for byte after every step. It fails on the build that left the dead band's
-uniform set after a banded pass.
+pass on and off through the backend's sequences (frames over a target ring of two, each target also redrawing what it missed, whole-picture frames),
+comparing both targets byte for byte after every step.
 
 `gesture-action-test.sh` does run, with the host's C compiler and nothing else: it checks
 `sway/glassine-gesture-action.c`, the gestures file's old and new action ids, the
@@ -59,8 +56,7 @@ the ink protocol's version 4. This sway headless with the glassine-epd output,
 to be a page or a step of a movement has its kind and the window's place in its FRAME (also
 with the output turned), the commit after it says nothing and its FRAME is byte for byte as
 long as before version 4, an unknown value and a version 3 client say nothing, and a hint for
-a commit that changes nothing is not carried to the next one. The dead band's part (a page
-frame skips it) needs the GLES grey output and is not covered here.
+a commit that changes nothing is not carried to the next one.
 
 `handwriting-test.sh [SWAY]` runs too (Docker, as `ink-popup-test.sh`): the pen interface's
 global, its capabilities without the service, and with a stand-in service that the test
