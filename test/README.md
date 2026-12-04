@@ -20,6 +20,14 @@ the case the backend relies on (right outside the damage; the packed pass redraw
 pass on and off through the backend's sequences (frames over a target ring of two, each target also redrawing what it missed, whole-picture frames),
 comparing both targets byte for byte after every step.
 
+`fold-test.sh [TRIALS]` runs too (Docker, a render node): it builds our wlroots and runs the real GLES
+renderer, twice (luma and luminance), over scenes of layers (a whole-target clear, rects, ARGB and XRGB
+textures, opaque and translucent) drawn in steps with partial damage and a table that changes midway:
+the grey output's separate table pass (`sway/glassine-epd-pass.c`) against the table folded into the
+compositing shaders (wlroots 0012), byte for byte. Opaque pixels must be equal (luminance: or one table
+index off, the store's rounding of q, counted apart); blended pixels are counted and their difference
+reported (with the identity table at most 1).
+
 `gesture-action-test.sh` does run, with the host's C compiler and nothing else: it checks
 `sway/glassine-gesture-action.c`, the gestures file's old and new action ids, the
 defaults, and the request each action sends (glassine-swayd's socket faked in a temporary

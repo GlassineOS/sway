@@ -21,6 +21,10 @@ void glassine_epd_backend_renderer(struct wlr_backend *backend, void *renderer);
  * FRAME if its damage reaches into box. */
 struct wlr_box;
 void glassine_epd_output_hint(struct wlr_output *output, uint32_t kind, const struct wlr_box *box);
+/* the table changed under the fold (glassine-epd-backend.c): true once, then sway must redraw
+ * the whole output (wlr_scene_output_damage_whole) before it builds the next frame */
+struct wlr_output;
+bool glassine_epd_output_take_redraw(struct wlr_output *output);
 /* the output is grey: sway renders R8 with *transform */
 struct wlr_output;
 bool glassine_epd_output_grey(struct wlr_output *output, enum wl_output_transform *transform);
