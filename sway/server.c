@@ -61,6 +61,9 @@
 #include "sway/input/input-manager.h"
 #include "sway/output.h"
 #include "sway/server.h"
+#include "glassine-ink-area.h"
+#include "glassine-handwriting-sway.h"
+#include "glassine-epd-backend.h"
 #include "sway/input/cursor.h"
 #include "sway/tree/root.h"
 #include "sway/tree/workspace.h"
@@ -253,6 +256,9 @@ bool server_init(struct sway_server *server) {
 
 	wl_display_set_global_filter(server->wl_display, filter_global, NULL);
 	wl_display_set_default_max_buffer_size(server->wl_display, 1024 * 1024);
+	/* Glassine: a stopped client (glassine-bgprio freezes hidden apps) must not be
+	 * dropped once 1 MiB of events wait for it (upstream's limit; 4 MiB here) */
+	wl_display_set_default_max_buffer_size(server->wl_display, 4 << 20);
 
 	if (!wlr_fixes_create(server->wl_display, 1)) {
 		sway_log(SWAY_ERROR, "Failed to create wp_fixes global");
@@ -271,6 +277,16 @@ bool server_init(struct sway_server *server) {
 		return false;
 	}
 
+	/* Glassine: the e-ink panel as an output (frames to glassine-epdd-desktop), added before the
+	 * renderer and allocator are chosen: its SHM-only caps make the buffers memfd */
+	if (getenv("GLASSINE_EPD")) {
+		struct wlr_backend *epd = glassine_epd_backend_create(server->wl_event_loop);
+		if (!epd || !wlr_multi_backend_add(server->backend, epd)) {
+			sway_log(SWAY_ERROR, "Unable to create the glassine-epd backend");
+			return false;
+		}
+	}
+
 	wlr_multi_for_each_backend(server->backend, detect_proprietary, NULL);
 
 	server->renderer = wlr_renderer_autocreate(server->backend);
@@ -278,6 +294,8 @@ bool server_init(struct sway_server *server) {
 		sway_log(SWAY_ERROR, "Failed to create renderer");
 		return false;
 	}
+	/* Glassine: the panel output may composite grey (R8) with a GLES renderer */
+	wlr_multi_for_each_backend(server->backend, glassine_epd_backend_renderer, server->renderer);
 
 	server->renderer_lost.notify = handle_renderer_lost;
 	wl_signal_add(&server->renderer->events.lost, &server->renderer_lost);
@@ -318,6 +336,10 @@ bool server_init(struct sway_server *server) {
 		sway_log(SWAY_ERROR, "Failed to create subcompositor");
 		return false;
 	}
+	/* Glassine: the pen's ink areas (glassine-ink-v1.xml) */
+	glassine_ink_init(server->wl_display);
+	/* Glassine: the pen interface of handwriting (glassine-handwriting-v1.xml) */
+	glassine_hw_sway_init(server->wl_display);
 
 	server->data_device_manager =
 		wlr_data_device_manager_create(server->wl_display);
