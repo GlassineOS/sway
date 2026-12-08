@@ -214,6 +214,10 @@ static void do_renderer_recreate(void *data) {
 			server->allocator, server->renderer);
 	}
 
+	/* Glassine: the panel backend's table state and swapchain belong to the old renderer and
+	 * allocator: moved before they are destroyed */
+	wlr_multi_for_each_backend(server->backend, glassine_epd_backend_renderer_lost, renderer);
+
 	wlr_allocator_destroy(old_allocator);
 	wlr_renderer_destroy(old_renderer);
 }
