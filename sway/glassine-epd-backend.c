@@ -949,6 +949,34 @@ void glassine_epd_backend_renderer(struct wlr_backend *b, void *data)
             be->lut.on ? "offered" : "off (GLASSINE_EPD_GAMMA=0)", be->pass.pack_on ? "on" : "off");
 }
 
+/* sway re-created its renderer and allocator after a GPU reset (sway/server.c handle_renderer_lost): what
+ * the grey output holds of the old ones moves over. The old renderer (lut.r, the pass's views of
+ * R8 buffers as textures) and the old allocator's swapchain (lut.sc) are destroyed right after this;
+ * before, lut.r dangled and the next table from glassine-epdd-desktop (its reexec or a gamma change:
+ * lut_set) or the next gamma pass ran on freed memory (2026-12-08: sway died 4 s after the daemon's
+ * reexec, 189 s after an innocent reset). The table lives in the renderer: the connection is
+ * dropped and made again (the reconnect path of a daemon restart), the hello gets the table sent
+ * again, until then frames go as they are */
+void glassine_epd_backend_renderer_lost(struct wlr_backend *b, void *data)
+{
+    struct wlr_renderer *r = data;
+    if (!glassine_epd_backend_is(b)) return;
+    struct epd_backend *be = wl_container_of(b, be, base);
+    if (!be->grey) return;
+    wlr_log(WLR_INFO, "glassine-epd: sway's renderer was re-created after a GPU reset: the gamma pass moves to it");
+    lut_hold(be, NULL);
+    band_accept(be, NULL);
+    if (be->lut.sc) { wlr_swapchain_destroy(be->lut.sc); be->lut.sc = NULL; }
+    bool pack = be->pass.pack_on;
+    epd_pass_finish(&be->pass);
+    be->lut.r = r;
+    epd_pass_init(&be->pass, r, pack);
+    be->lut.tag = 0;
+    be->lut.failed = false;
+    wlr_damage_ring_add_whole(&be->lut.ring);
+    disconnect(be, "the renderer was re-created");
+}
+
 bool glassine_epd_output_grey(struct wlr_output *wo, enum wl_output_transform *t)
 {
     if (wo->impl != &output_impl && wo->impl != &output_impl_swcursor) return false;

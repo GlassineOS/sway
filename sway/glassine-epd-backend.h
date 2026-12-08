@@ -15,6 +15,10 @@ bool glassine_epd_backend_is(struct wlr_backend *backend);
  * after the renderer exists and before the backend starts: decides the grey
  * output (GLASSINE_EPD_GREY=1, a GLES renderer with R8 LINEAR render targets) */
 void glassine_epd_backend_renderer(struct wlr_backend *backend, void *renderer);
+/* the same for the renderer sway re-created after a GPU reset (handle_renderer_lost), called before
+ * the old renderer and allocator are destroyed: the backend's gamma pass, swapchain and held buffers
+ * move to the new renderer, and glassine-epdd-desktop is asked for its table again */
+void glassine_epd_backend_renderer_lost(struct wlr_backend *backend, void *renderer);
 /* what the apps said the output's next frame is (the ink protocol's set_content, kind =
  * GLASSINE_EPD_HINT_*; 0, or box NULL: nothing), box in the frame buffer's coordinates.
  * Set right before the output's commit, cleared after it: it goes out with that commit's

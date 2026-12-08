@@ -213,6 +213,10 @@ static void handle_renderer_lost(struct wl_listener *listener, void *data) {
 			server->allocator, server->renderer);
 	}
 
+	/* Glassine: the panel backend's gamma pass holds the old renderer's GL objects and the old
+	 * allocator's swapchain: swapped before they are destroyed */
+	wlr_multi_for_each_backend(server->backend, glassine_epd_backend_renderer_lost, renderer);
+
 	wlr_allocator_destroy(old_allocator);
 	wlr_renderer_destroy(old_renderer);
 }
