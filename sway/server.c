@@ -214,6 +214,10 @@ static void do_renderer_recreate(void *data) {
 			server->allocator, server->renderer);
 	}
 
+	/* Glassine: the panel backend's table state and swapchain belong to the old renderer and
+	 * allocator: moved before they are destroyed */
+	wlr_multi_for_each_backend(server->backend, glassine_epd_backend_renderer_lost, renderer);
+
 	wlr_allocator_destroy(old_allocator);
 	wlr_renderer_destroy(old_renderer);
 }
@@ -228,6 +232,17 @@ static void handle_renderer_lost(struct wl_listener *listener, void *data) {
 
 	sway_log(SWAY_INFO, "Scheduling re-creation of renderer after GPU reset");
 	server->recreating_renderer = wl_event_loop_add_idle(server->wl_event_loop, do_renderer_recreate, server);
+}
+
+/* Glassine test hook (test/renderer-lost-test.sh): GLASSINE_TEST_RENDERER_LOST=MS emits the renderer's
+ * "lost" signal MS after the start and every MS after, as wlroots' GLES pass does on a GPU reset */
+static struct wl_event_source *test_lost_timer;
+static int test_renderer_lost(void *data) {
+	struct sway_server *server = data;
+	wl_event_source_timer_update(test_lost_timer, atoi(getenv("GLASSINE_TEST_RENDERER_LOST")));
+	sway_log(SWAY_INFO, "test: renderer lost");
+	wl_signal_emit_mutable(&server->renderer->events.lost, NULL);
+	return 0;
 }
 
 static void handle_new_foreign_toplevel_capture_request(struct wl_listener *listener, void *data) {
@@ -299,6 +314,12 @@ bool server_init(struct sway_server *server) {
 
 	server->renderer_lost.notify = handle_renderer_lost;
 	wl_signal_add(&server->renderer->events.lost, &server->renderer_lost);
+
+	const char *test_lost = getenv("GLASSINE_TEST_RENDERER_LOST");
+	if (test_lost && atoi(test_lost) > 0) {
+		test_lost_timer = wl_event_loop_add_timer(server->wl_event_loop, test_renderer_lost, server);
+		wl_event_source_timer_update(test_lost_timer, atoi(test_lost));
+	}
 
 	wlr_renderer_init_wl_shm(server->renderer, server->wl_display);
 
