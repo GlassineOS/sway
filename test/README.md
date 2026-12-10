@@ -113,3 +113,12 @@ positions (headless sway has neither), the GLES renderer (the test uses pixman).
 `shm-seal-test.sh` runs too (curl, patch and a C compiler): it builds wlroots' `util/shm.c`
 with our patches and checks that the pixman renderer's buffers take `F_SEAL_SHRINK`, as the
 panel daemon requires, and that the backend's memfds (the cursor) allow sealing.
+
+`renderer-lost-test.sh [SWAY]` runs (Docker, a render node, and the host's `/dev/dma_heap/system` for the heap
+allocator when it exists): this sway headless on the GLES grey output with `GLASSINE_TEST_RENDERER_LOST=4000` (sway
+emits the renderer's `lost` signal every 4 s, as wlroots' GLES pass does on a GPU reset, so the renderer, the
+allocator and the swapchains are re-created three times) and `glassine-epd-sink.c` as the panel daemon: sway must
+stay alive, the backend reconnect, no buffer may be unsendable ("neither shm nor a single-plane dma-buf" was the
+use-after-free of the dma-heap buffers: wlroots/0006 did not emit the buffer's destroy signal), and tagged frames
+must keep coming. `WRAP="gdb -batch -ex run -ex bt --args"` runs sway under gdb (a debug build); `HEAP=0`, `FOLD=0`,
+`LOST_MS=` vary the case.

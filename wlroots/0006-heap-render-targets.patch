@@ -57,7 +57,7 @@ diff --git a/render/allocator/glassine_heap.c b/render/allocator/glassine_heap.c
 new file mode 100644
 --- /dev/null
 +++ b/render/allocator/glassine_heap.c
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,190 @@
 +/* Glassine : sway's render targets from the system
 + * dma-heap (/dev/dma_heap/system: cached pages) instead of GBM, so glassine-epdd-desktop can
 + * read the frames on the CPU (ingest=cpu): msm maps its GEM objects
@@ -149,6 +149,10 @@ new file mode 100644
 +
 +static void buffer_destroy(struct wlr_buffer *wb) {
 +	struct glassine_heap_buffer *b = wl_container_of(wb, b, base);
++	/* emits events.destroy and finishes the addons: the renderer's import of this buffer, the glassine-epd
++	 * backend's slot, the damage rings. Without it they all kept a pointer to the freed buffer once a
++	 * buffer was destroyed before the shutdown (the renderer re-created after a GPU reset) */
++	wlr_buffer_finish(wb);
 +	wlr_dmabuf_attributes_finish(&b->dmabuf);
 +	free(b);
 +}

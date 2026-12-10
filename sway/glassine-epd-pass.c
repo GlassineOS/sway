@@ -37,6 +37,7 @@ static void pack_view_destroy(struct wlr_buffer *b)
     struct pack_view *v = wl_container_of(b, v, base);
     wl_list_remove(&v->link);
     wl_list_remove(&v->src_destroy.link);
+    wlr_buffer_finish(b);               /* (destroy signal + addons: the renderer's import of it) */
     wlr_dmabuf_attributes_finish(&v->attr);
     free(v);
 }
