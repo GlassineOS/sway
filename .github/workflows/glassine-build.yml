@@ -14,6 +14,9 @@ jobs:
       - run: sh test/handwriting-test.sh "$PWD/out/sway-glassine"
       - run: sh test/ui-scale-test.sh "$PWD/out/sway-glassine"
       - run: sh test/content-hint-test.sh "$PWD/out/sway-glassine"
+      # the build without a GPU: it links, needs no Mesa, and the e-ink output works with pixman
+      - run: NO_GPU=1 sh build-glassine.sh "$PWD/out-nogpu"
+      - run: sh test/content-hint-test.sh "$PWD/out-nogpu/sway-glassine"
       - run: sudo apt-get install -y -q libwayland-dev libjson-c-dev && sh test/handwriting-standin.sh
       - run: sh test/handwriting-regions-test.sh
       - run: sh test/output-density-test.sh

@@ -19,6 +19,7 @@ Our additions are MIT, like sway (`LICENSE`), except `protocols/glassine-ink-v1.
 | `sway/glassine-output-density.*` | the person's px per mm of an output of unknown size, from `~/.config/glassine/output-density` (written by Settings), for the pen interface's units (handwriting spec 004 FR-017); and which reported physical sizes count (GlassineOS/shell spec 012 FR-006): an output whose reported size is implausible is of unknown size |
 | `sway/glassine-view-px.*`, `wlroots/0010-pixel-trees.patch` | fractional output scales without resampling, see "Fractional output scales" below |
 | `wlroots/` | our wlroots 0.20.2 patches (numbered as in the 0.18.2 line; 0005 is gone, upstream fixed it; 0008, the dead band, is gone: removed on purpose) (0011: the table pass on 4-pixel RGBA8 views of R8 buffers, `GLASSINE_EPD_PACK=0` turns it off; 0012: the fold, the table inside the compositing shaders, `GLASSINE_EPD_FOLD=0` goes back to the separate pass); `setup.sh` puts them in a subproject, linked statically |
+| `sway/glassine-gles2.h` | wlroots' GLES renderer, or stand-ins in a build without it (`NO_GPU=1`: the 32-bit ARM package, for a machine without a GPU: pixman draws, frames stay XRGB, no Mesa) |
 | `build-glassine.sh` | arm64 build on Alpine 3.24 |
 | `test/` | host tests, see `test/README.md` (`gesture-action-test.sh`, `gesture-edge-test.sh`, `shm-seal-test.sh`, `ink-popup-test.sh`, `content-hint-test.sh`, `handwriting-test.sh`, `handwriting-regions-test.sh`, `output-density-test.sh` and `ui-scale-test.sh` run; the rest not ported yet) |
 
