@@ -63,7 +63,7 @@
 #include <wlr/backend/interface.h>
 #include <wlr/render/dmabuf.h>
 #include <wlr/render/drm_format_set.h>
-#include <wlr/render/gles2.h>
+#include "glassine-gles2.h"
 #include <wlr/render/pass.h>
 #include <wlr/render/swapchain.h>
 #include <wlr/render/wlr_renderer.h>
