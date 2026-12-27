@@ -10,7 +10,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/pack-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 SH=${1:-}
 if [ -z "$SH" ]; then
-    curl -sfL https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/0.20.2/wlroots-0.20.2.tar.gz | tar xz -C "$T"
+    sh "$D/../wlroots/fetch.sh" "$T"
     for p in "$D"/../wlroots/0*.patch; do patch -d "$T/wlroots-0.20.2" -p1 -s < "$p"; done
     SH=$T/wlroots-0.20.2/render/gles2/shaders
 fi

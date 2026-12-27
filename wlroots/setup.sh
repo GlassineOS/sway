@@ -12,7 +12,7 @@ apk add -q libdrm-dev mesa-dev pixman-dev libinput-dev eudev-dev libxkbcommon-de
     libdisplay-info-dev libliftoff-dev xcb-util-wm-dev xcb-util-renderutil-dev xwayland-dev lcms2-dev >/dev/null
 mkdir -p "$SW/subprojects"
 rm -rf "$SW/subprojects/wlroots"
-curl -sfL https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/0.20.2/wlroots-0.20.2.tar.gz | tar xz -C "$SW/subprojects"
+sh "$D/fetch.sh" "$SW/subprojects"
 mv "$SW/subprojects/wlroots-0.20.2" "$SW/subprojects/wlroots"
 for p in "$D"/0*.patch; do patch -d "$SW/subprojects/wlroots" -p1 -s < "$p"; done
 R="-Dwlroots:renderers=gles2"

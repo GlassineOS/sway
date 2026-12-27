@@ -8,11 +8,11 @@
 # Needs curl, patch and a C compiler (CC). Work files under build-test/ (git-ignored).
 set -eu
 D=$(cd "$(dirname "$0")/.." && pwd)
-V=$(sed -n 's|.*/wlroots/-/archive/\([0-9.]*\)/.*|\1|p' "$D/wlroots/setup.sh" | head -1)
+V=$(sh "$D/wlroots/fetch.sh")
 mkdir -p "$D/build-test"
 T=$(mktemp -d "$D/build-test/shm-seal.XXXXXX")
 trap 'rm -rf "$T"' EXIT
-curl -sfL "https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/$V/wlroots-$V.tar.gz" | tar xz -C "$T"
+sh "$D/wlroots/fetch.sh" "$T"
 W=$T/wlroots-$V
 for p in "$D"/wlroots/0*.patch; do patch -d "$W" -p1 -s < "$p"; done
 mkdir -p "$T/inc/wlr"
