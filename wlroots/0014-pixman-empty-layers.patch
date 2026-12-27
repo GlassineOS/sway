@@ -1,0 +1,68 @@
+A client's layer that only catches touches (around a panel, or a keyboard's popups) covers
+the screen with fully transparent pixels. The pixman renderer blended it in all the same:
+0.2 s for one such layer on an i.MX6SL. Look once per texture and leave an empty one out.
+
+--- a/include/render/pixman.h	2026-12-27 12:23:22.423251972 +0100
++++ b/include/render/pixman.h	2026-12-27 12:23:22.433571565 +0100
+@@ -44,6 +44,9 @@
+ 
+ 	void *data; // if created via texture_from_pixels
+ 	struct wlr_buffer *buffer; // if created via texture_from_buffer
++
++	// glassine: a picture without any visible pixel, looked at when first drawn
++	bool looked, empty;
+ };
+ 
+ struct wlr_pixman_render_pass {
+--- a/render/pixman/pass.c	2026-12-27 12:23:22.427731911 +0100
++++ b/render/pixman/pass.c	2026-12-27 12:23:22.433700842 +0100
+@@ -36,6 +36,36 @@
+ 	abort();
+ }
+ 
++// A client's layer that only catches touches (a panel's surroundings, a keyboard's popups)
++// covers the screen with nothing: blending it in costs as much as a picture. A texture's
++// pixels don't change (a commit makes a new one), so one look is enough; it ends at the
++// first visible pixel.
++static bool texture_is_empty(struct wlr_pixman_texture *texture) {
++	if (texture->looked) {
++		return texture->empty;
++	}
++	texture->looked = true;
++	pixman_format_code_t format = pixman_image_get_format(texture->image);
++	if (format != PIXMAN_a8r8g8b8 && format != PIXMAN_a8b8g8r8) {
++		return false;
++	}
++	int width = pixman_image_get_width(texture->image);
++	int height = pixman_image_get_height(texture->image);
++	int stride = pixman_image_get_stride(texture->image) / 4;
++	const uint32_t *data = pixman_image_get_data(texture->image);
++	for (int y = 0; y < height; y++) {
++		uint32_t any = 0;
++		for (int x = 0; x < width; x++) {
++			any |= data[y * stride + x];
++		}
++		if (any != 0) {
++			return false;
++		}
++	}
++	texture->empty = true;
++	return true;
++}
++
+ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
+ 		const struct wlr_render_texture_options *options) {
+ 	struct wlr_pixman_render_pass *pass = get_render_pass(wlr_pass);
+@@ -48,6 +78,12 @@
+ 	}
+ 
+ 	pixman_op_t op = get_pixman_blending(options->blend_mode);
++	if (op == PIXMAN_OP_OVER && texture_is_empty(texture)) {
++		if (texture->buffer != NULL) {
++			wlr_buffer_end_data_ptr_access(texture->buffer);
++		}
++		return;
++	}
+ 	pixman_image_set_clip_region32(buffer->image, options->clip);
+ 
+ 	struct wlr_fbox src_fbox;

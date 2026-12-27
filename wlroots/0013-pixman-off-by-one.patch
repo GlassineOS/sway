@@ -1,0 +1,71 @@
+At a fractional scale a client buffer and its place on the output round differently, by a
+pixel or two. The pixman renderer then scaled the whole picture smoothly: blurred, and
+0.54 s for one full-screen layer on an i.MX6SL (792 MHz), where a copy takes 0.1 s. Copy it
+instead, and repeat the last row or column where a pixel is missing.
+
+--- a/render/pixman/pass.c	2026-07-07 23:46:09.000000000 +0200
++++ b/render/pixman/pass.c	2026-12-27 12:23:22.427731911 +0100
+@@ -75,6 +75,14 @@
+ 	wlr_box_transform(&src_box_transformed, &src_box, options->transform,
+ 		buffer->buffer->width, buffer->buffer->height);
+ 
++	// At a fractional scale a client's buffer and its place on the output round
++	// differently, by a pixel or two (logical sizes are whole numbers). Copy it then:
++	// smooth scaling by so little blurs it and takes many times as long.
++	int off_x = dst_box.width - src_box_transformed.width;
++	int off_y = dst_box.height - src_box_transformed.height;
++	bool nearly = (off_x != 0 || off_y != 0) && abs(off_x) <= 2 && abs(off_y) <= 2 &&
++		src_box_transformed.width > 64 && src_box_transformed.height > 64;
++
+ 	if (options->transform != WL_OUTPUT_TRANSFORM_NORMAL ||
+ 			src_box_transformed.width != dst_box.width ||
+ 			src_box_transformed.height != dst_box.height) {
+@@ -125,7 +133,9 @@
+ 		// it depends on the whether the rotation swapped width and height, which is why
+ 		// we use src_box_transformed instead of src_box.
+ 		pixman_transform_scale(&transform, NULL,
++			nearly ? pixman_fixed_1 :
+ 			pixman_double_to_fixed(src_box_transformed.width / (double)dst_box.width),
++			nearly ? pixman_fixed_1 :
+ 			pixman_double_to_fixed(src_box_transformed.height / (double)dst_box.height));
+ 
+ 		// pixman rotates about the origin which again leaves everything outside of the
+@@ -157,7 +167,7 @@
+ 
+ 		pixman_image_set_transform(texture->image, &transform);
+ 
+-		switch (options->filter_mode) {
++		switch (nearly ? WLR_SCALE_FILTER_NEAREST : options->filter_mode) {
+ 		case WLR_SCALE_FILTER_BILINEAR:
+ 			pixman_image_set_repeat(texture->image, PIXMAN_REPEAT_PAD);
+ 			pixman_image_set_filter(texture->image, PIXMAN_FILTER_BILINEAR, NULL, 0);
+@@ -172,12 +182,28 @@
+ 		// width,height part of source crop is done here by the width and height we pass:
+ 		// because of the scaling, cropping at the end by dst_box.{width,height} is
+ 		// equivalent to if we cropped at the start by src_box.{width,height}.
++		int width = nearly && off_x > 0 ? dst_box.width - off_x : dst_box.width;
++		int height = nearly && off_y > 0 ? dst_box.height - off_y : dst_box.height;
+ 		pixman_image_composite32(op, texture->image, mask, buffer->image,
+ 			0, 0, // source x,y
+ 			0, 0, // mask x,y
+ 			dst_box.x, dst_box.y, // dest x,y
+-			dst_box.width, dst_box.height // composite width,height
++			width, height // composite width,height
+ 		);
++		// Pixels more than the buffer has: its last column and row again
++		for (int x = width; x < dst_box.width; x++) {
++			pixman_image_composite32(op, texture->image, mask, buffer->image,
++				width - 1, 0, 0, 0, dst_box.x + x, dst_box.y, 1, height);
++		}
++		for (int y = height; y < dst_box.height; y++) {
++			pixman_image_composite32(op, texture->image, mask, buffer->image,
++				0, height - 1, 0, 0, dst_box.x, dst_box.y + y, width, 1);
++			for (int x = width; x < dst_box.width; x++) {
++				pixman_image_composite32(op, texture->image, mask, buffer->image,
++					width - 1, height - 1, 0, 0,
++					dst_box.x + x, dst_box.y + y, 1, 1);
++			}
++		}
+ 
+ 		pixman_image_set_transform(texture->image, NULL);
+ 	} else {
