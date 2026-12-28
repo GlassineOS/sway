@@ -187,6 +187,8 @@ void glassine_first_configure(struct sway_view *view)
 		w -= b;
 		h -= b;
 	}
+	sway_log(SWAY_DEBUG, "glassine: %s: first commit, placeholder %zu, %gx%g", top->app_id ? top->app_id : "(no id)",
+		standin ? standin->node.id : 0, w, h);
 	if (w < 1 || h < 1) return;                     /* beside others: glassine-swayd's layout decides */
 	view->first_width = w;
 	view->first_height = h;
