@@ -90,6 +90,14 @@ empty regions costing the service nothing, a region that becomes private forgott
 nothing more, the region's ink (also a stroke written while the service was away, in writing
 order) handed to a restarted service, and a service without regions getting no region op.
 
+`epd-output-test.sh [SWAY]` runs too (Docker, as `ink-popup-test.sh`): the glassine-epd output
+on panels of other sizes. This sway headless with `glassine-epd-sink.c` as the panel daemon
+and `epd-output-client.c` as the app: the mode, the size in mm and the daemon's buffers
+without and with `GLASSINE_EPD_SIZE` / `GLASSINE_EPD_MM` (values that aren't two positive
+numbers keep the default), and a fullscreen window at a fractional scale, whose whole buffer
+is handed to the daemon as it is, and one a row or a column short is composited. Logs go to
+`build-test/epd-output/`.
+
 `output-density-test.sh` runs too (the host's C compiler): the output key, the person's
 density file and which reported physical sizes count (`sway/glassine-output-density.c`).
 
