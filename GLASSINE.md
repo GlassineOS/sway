@@ -11,7 +11,7 @@ Our additions are MIT, like sway (`LICENSE`), except `protocols/glassine-ink-v1.
 
 | Path | What |
 |---|---|
-| `sway/glassine-epd-backend.c`, `sway/glassine-epd-output-proto.h` | the output backend that hands frames to the panel daemon ([GlassineOS/epd](https://github.com/GlassineOS/epd)) |
+| `sway/glassine-epd-backend.c`, `sway/glassine-epd-output-proto.h` | the output backend that hands frames to the panel daemon ([GlassineOS/epd](https://github.com/GlassineOS/epd)). The panel: 1404x1872 and 157x209 mm unless `GLASSINE_EPD_SIZE=WxH` (the mode, as the desktop sees it) and `GLASSINE_EPD_MM=WxH` say another; only buffers of the whole mode are handed on |
 | `sway/glassine-gesture.*`, `sway/glassine-popup-hint.*` | touch gestures (3/4-finger swipes, two-finger tap, edge swipes), popup hints |
 | `sway/glassine-gesture-action.*` | the gestures file's action ids (old ones read and mapped; `show-bar` for the bar over an immersive window), defaults, the edge lines, the exit guard, and the request each action sends |
 | `sway/glassine-ink-area.c`, `protocols/glassine-ink-v1.xml` | the pen's ink areas: on windows, input-method popups (the keyboard's handwriting paper) and layer surfaces, each owner with a key that lasts its lifetime; the panel daemon inks a stroke only if it starts in an area, and then only on that owner's part of the panel, past a writing region's edge over the visible window (GlassineOS/epd `epd-inkarea.h`). Version 4: what an app says a commit is (`set_content`: a new page, or a step of a movement it drives) goes out with the panel output's frame that shows it (`glassine-epd-backend.c`) |
@@ -22,7 +22,7 @@ Our additions are MIT, like sway (`LICENSE`), except `protocols/glassine-ink-v1.
 | `wlroots/` | our wlroots 0.20.2 patches (numbered as in the 0.18.2 line; 0005 is gone, upstream fixed it; 0008, the dead band, is gone: removed on purpose) (0011: the table pass on 4-pixel RGBA8 views of R8 buffers, `GLASSINE_EPD_PACK=0` turns it off; 0012: the fold, the table inside the compositing shaders, `GLASSINE_EPD_FOLD=0` goes back to the separate pass); `setup.sh` puts them in a subproject, linked statically; 0013: the CPU renderer copies a picture that is a pixel or two off instead of scaling it; 0014: it leaves out layers without a visible pixel |
 | `sway/glassine-gles2.h` | wlroots' GLES renderer, or stand-ins in a build without it (`NO_GPU=1`: the 32-bit ARM package, for a machine without a GPU: pixman draws, frames stay XRGB, no Mesa) |
 | `build-glassine.sh` | arm64 build on Alpine 3.24 |
-| `test/` | host tests, see `test/README.md` (`gesture-action-test.sh`, `gesture-edge-test.sh`, `shm-seal-test.sh`, `ink-popup-test.sh`, `content-hint-test.sh`, `handwriting-test.sh`, `handwriting-regions-test.sh`, `output-density-test.sh` and `ui-scale-test.sh` run; the rest not ported yet) |
+| `test/` | host tests, see `test/README.md` (`gesture-action-test.sh`, `gesture-edge-test.sh`, `shm-seal-test.sh`, `ink-popup-test.sh`, `content-hint-test.sh`, `handwriting-test.sh`, `handwriting-regions-test.sh`, `output-density-test.sh`, `ui-scale-test.sh` and `epd-output-test.sh` run; the rest not ported yet) |
 
 ## Port from sway 1.10.1 / wlroots 0.18.2 to sway 1.12 / wlroots 0.20.2
 

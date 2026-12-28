@@ -8,7 +8,7 @@
 #include <wlr/backend.h>
 
 /* one output, EPD-1: the portrait panel (GLASSINE_EPD_SIZE=WxH overrides
- * 1404x1872, for host tests); frames go to glassine-epdd-desktop over GLASSINE_EPD_SOCK */
+ * 1404x1872; GLASSINE_EPD_MM=WxH its size in mm, for the density); frames go to glassine-epdd-desktop over GLASSINE_EPD_SOCK */
 struct wlr_backend *glassine_epd_backend_create(struct wl_event_loop *loop);
 bool glassine_epd_backend_is(struct wlr_backend *backend);
 /* for wlr_multi_for_each_backend(.., glassine_epd_backend_renderer, renderer),
