@@ -558,6 +558,13 @@ static bool output_test(struct wlr_output *wo, const struct wlr_output_state *st
     struct wlr_shm_attributes a;
     if (st->committed & WLR_OUTPUT_STATE_BUFFER && !wlr_buffer_get_shm(st->buffer, &a) && !importable_dmabuf(o->be, st->buffer))
         return false;
+    /* and only whole pictures: at a fractional scale a fullscreen window's buffer can be a
+     * row or a column short of the panel (1072x1447 of 1448), glassine-epdd-desktop refuses
+     * it, and nothing the window draws would be seen */
+    if (st->committed & WLR_OUTPUT_STATE_BUFFER && (st->buffer->width != o->be->w || st->buffer->height != o->be->h)) {
+        wlr_log(WLR_DEBUG, "glassine-epd: a %dx%d buffer, the panel takes %dx%d", st->buffer->width, st->buffer->height, o->be->w, o->be->h);
+        return false;
+    }
     if (st->committed & WLR_OUTPUT_STATE_MODE &&
         (st->mode_type != WLR_OUTPUT_STATE_MODE_CUSTOM ||
          st->custom_mode.width != o->be->w || st->custom_mode.height != o->be->h)) {
@@ -803,8 +810,12 @@ static bool backend_start(struct wlr_backend *b)
     wlr_output_state_finish(&st);
     wlr_output_set_name(&o->base, "EPD-1");
     wlr_output_set_description(&o->base, "Glassine e-ink panel (glassine-epdd-desktop)");
-    o->base.phys_width = be->grey ? 209 : 157;     /* mm, 10.3" 4:3 at 227 dpi, of the mode */
-    o->base.phys_height = be->grey ? 157 : 209;
+    /* mm, of the mode; the Note Air's (10.3" 4:3 at 227 dpi) unless GLASSINE_EPD_MM says another panel's */
+    int mw = 157, mh = 209, ew, eh;
+    const char *mm = getenv("GLASSINE_EPD_MM");
+    if (mm && sscanf(mm, "%dx%d", &ew, &eh) == 2 && ew > 0 && eh > 0) { mw = ew; mh = eh; }
+    o->base.phys_width = be->grey ? mh : mw;
+    o->base.phys_height = be->grey ? mw : mh;
     o->frame_timer = wl_event_loop_add_timer(be->loop, frame_timeout, o);
     be->out = o;
     wl_signal_emit_mutable(&be->base.events.new_output, &o->base);
