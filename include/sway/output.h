@@ -37,6 +37,7 @@ struct sway_output {
 	// ensures that when looking through a surface, all that will be seen
 	// is black.
 	struct wlr_scene_rect *fullscreen_background;
+	struct wlr_scene_rect *glassine_bg; // the plain background colour, NULL: none
 
 	struct wlr_output *wlr_output;
 	struct wlr_scene_output *scene_output;

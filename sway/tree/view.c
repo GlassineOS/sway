@@ -25,6 +25,7 @@
 #include "sway/desktop/launcher.h"
 #include "sway/input/cursor.h"
 #include "sway/ipc-server.h"
+#include "glassine-first-picture.h"
 #include "sway/output.h"
 #include "sway/input/seat.h"
 #include "sway/scene_descriptor.h"
@@ -848,6 +849,17 @@ void view_map(struct sway_view *view, struct wlr_surface *wlr_surface,
 		struct sway_output *output = fullscreen_output->data;
 		ws = output_get_active_workspace(output);
 	}
+	// Glassine: the app's launch placeholder holds its place, else where the
+	// next window was said to go
+	struct sway_container *standin = ws || view->impl->wants_floating(view) ?
+		NULL : glassine_standin(view);
+	bool next = false;
+	if (standin) {
+		ws = standin->pending.workspace;
+	} else if (!ws) {
+		ws = glassine_next_take(view);
+		next = ws != NULL;
+	}
 	if (!ws) {
 		ws = select_workspace(view);
 	}
@@ -912,7 +924,9 @@ void view_map(struct sway_view *view, struct wlr_surface *wlr_surface,
 			&view->foreign_destroy);
 
 	struct sway_container *container = view->container;
-	if (target_sibling) {
+	if (standin) {
+		glassine_take_place(standin, view);
+	} else if (target_sibling) {
 		container_add_sibling(target_sibling, container, 1);
 	} else if (ws) {
 		container = workspace_add_tiling(ws, container);
@@ -959,7 +973,10 @@ void view_map(struct sway_view *view, struct wlr_surface *wlr_surface,
 
 	view_execute_criteria(view);
 
-	bool set_focus = should_focus(view);
+	bool set_focus = next || should_focus(view);
+	if (!set_focus && view->first_width > 0) {
+		view_set_activated(view, false); // it was told it would be
+	}
 
 #if WLR_HAS_XWAYLAND
 	struct wlr_xwayland_surface *xsurface;
