@@ -105,6 +105,7 @@ struct sway_view {
 	bool px_fractional; // the client made a fractional scale object
 	bool px_reconfigure; // the path changed since the last configure
 	int px_conf_width, px_conf_height; // the last configure's size, in units
+	double first_width, first_height; // told before it drew (glassine-first-picture.h), 0: not
 
 	struct wlr_ext_foreign_toplevel_handle_v1 *ext_foreign_toplevel;
 

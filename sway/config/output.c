@@ -17,6 +17,7 @@
 #include "sway/input/cursor.h"
 #include "sway/layers.h"
 #include "sway/lock.h"
+#include "glassine-first-picture.h"
 #include "sway/output.h"
 #include "sway/server.h"
 #include "sway/tree/arrange.h"
@@ -1251,19 +1252,29 @@ bool spawn_swaybg(void) {
 		return true;
 	}
 
+	// Glassine: a plain colour is sway's own (glassine_background), only a
+	// picture needs swaybg
+	for (int i = 0; i < root->outputs->length; i++) {
+		glassine_background(root->outputs->items[i]);
+	}
 	size_t length = 2;
 	for (int i = 0; i < config->output_configs->length; i++) {
 		struct output_config *oc = config->output_configs->items[i];
-		if (!oc->background) {
+		if (!oc->background || strcmp(oc->background_option, "solid_color") == 0) {
 			continue;
 		}
-		if (strcmp(oc->background_option, "solid_color") == 0) {
-			length += 4;
-		} else if (oc->background_fallback) {
+		if (oc->background_fallback) {
 			length += 8;
 		} else {
 			length += 6;
 		}
+	}
+
+	if (length == 2) {
+		if (config->swaybg_client != NULL) {
+			wl_client_destroy(config->swaybg_client);
+		}
+		return true;
 	}
 
 	char **cmd = calloc(length, sizeof(char *));
@@ -1276,25 +1287,18 @@ bool spawn_swaybg(void) {
 	cmd[i++] = config->swaybg_command;
 	for (int j = 0; j < config->output_configs->length; j++) {
 		struct output_config *oc = config->output_configs->items[j];
-		if (!oc->background) {
+		if (!oc->background || strcmp(oc->background_option, "solid_color") == 0) {
 			continue;
 		}
-		if (strcmp(oc->background_option, "solid_color") == 0) {
-			cmd[i++] = "-o";
-			cmd[i++] = oc->name;
+		cmd[i++] = "-o";
+		cmd[i++] = oc->name;
+		cmd[i++] = "-i";
+		cmd[i++] = oc->background;
+		cmd[i++] = "-m";
+		cmd[i++] = oc->background_option;
+		if (oc->background_fallback) {
 			cmd[i++] = "-c";
-			cmd[i++] = oc->background;
-		} else {
-			cmd[i++] = "-o";
-			cmd[i++] = oc->name;
-			cmd[i++] = "-i";
-			cmd[i++] = oc->background;
-			cmd[i++] = "-m";
-			cmd[i++] = oc->background_option;
-			if (oc->background_fallback) {
-				cmd[i++] = "-c";
-				cmd[i++] = oc->background_fallback;
-			}
+			cmd[i++] = oc->background_fallback;
 		}
 		assert(i <= length);
 	}

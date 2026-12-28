@@ -9,6 +9,7 @@
 #include "sway/desktop/transaction.h"
 #include "sway/input/cursor.h"
 #include "sway/input/input-manager.h"
+#include "glassine-first-picture.h"
 #include "sway/output.h"
 #include "sway/server.h"
 #include "sway/tree/container.h"
@@ -697,6 +698,7 @@ static void arrange_root(struct sway_root *root) {
 			wlr_scene_node_reparent(&output->layers.session_lock->node, root->layers.session_lock);
 
 			wlr_scene_node_set_position(&output->layers.shell_background->node, output->lx, output->ly);
+			glassine_background(output);
 			wlr_scene_node_set_position(&output->layers.shell_bottom->node, output->lx, output->ly);
 			wlr_scene_node_set_position(&output->layers.tiling->node, output->lx, output->ly);
 			wlr_scene_node_set_position(&output->layers.fullscreen->node, output->lx, output->ly);
@@ -811,6 +813,11 @@ static bool should_configure(struct sway_node *node,
 		}
 	}
 #endif
+	// Glassine: told before it drew
+	if (cstate->content_width == 0 && glassine_first_told(node->sway_container->view,
+			istate->content_width, istate->content_height)) {
+		return false;
+	}
 	if (cstate->content_width == istate->content_width &&
 			cstate->content_height == istate->content_height) {
 		// Glassine: a pixel view's size in units can change with its place
