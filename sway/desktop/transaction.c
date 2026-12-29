@@ -604,7 +604,7 @@ static void arrange_output(struct sway_output *output, int width, int height) {
 			if (fs) {
 				disable_workspace(child);
 
-				wlr_scene_rect_set_size(output->fullscreen_background, width, height);
+				glassine_fullscreen_background(output, width, height);
 
 				arrange_workspace_floating(child);
 				arrange_fullscreen(child->layers.fullscreen, fs, child,

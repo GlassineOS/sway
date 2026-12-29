@@ -1,0 +1,18 @@
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -2795,8 +2795,14 @@
+ 	render_data.logical.width = render_data.trans_width / render_data.scale;
+ 	render_data.logical.height = render_data.trans_height / render_data.scale;
+ 
++	// Glassine: at a fractional scale the whole layout units can end before the
++	// output's last pixels do. A node of which only that rest shows is drawn too.
++	struct wlr_box list_box = render_data.logical;
++	list_box.width = ceil(render_data.trans_width / render_data.scale);
++	list_box.height = ceil(render_data.trans_height / render_data.scale);
++
+ 	struct render_list_constructor_data list_con = {
+-		.box = render_data.logical,
++		.box = list_box,
+ 		.render_list = &scene_output->render_list,
+ 		.calculate_visibility = scene_output->scene->calculate_visibility,
+ 		.highlight_transparent_region = scene_output->scene->highlight_transparent_region,
