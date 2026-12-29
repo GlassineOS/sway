@@ -10,6 +10,9 @@ for x in $WP/stable/xdg-shell/xdg-shell.xml $WP/stable/viewporter/viewporter.xml
 done
 # (the program's own thing: its listeners take arguments they do not use)
 gcc -O2 -Wall -Igen -o win /s/test/first-picture-client.c gen/*.c $(pkg-config --cflags --libs wayland-client)
+X=/usr/share/wlr-protocols/unstable/wlr-screencopy-unstable-v1.xml
+mkdir -p sc; wayland-scanner client-header $X sc/wlr-screencopy-client-protocol.h; wayland-scanner private-code $X sc/wlr-screencopy.c
+gcc -O2 -Wall -Isc -o edges /s/test/screen-edges-client.c sc/wlr-screencopy.c $(pkg-config --cflags --libs wayland-client)
 export XDG_RUNTIME_DIR=$O/rt; mkdir -p -m 700 $XDG_RUNTIME_DIR
 cat > conf <<'C'
 output HEADLESS-1 resolution 1072x1448 scale 2.125 bg #ffffff solid_color
@@ -40,6 +43,15 @@ expect "a plain background without swaybg" "$(colour 100,100) $(pgrep swaybg | w
 m 'output HEADLESS-1 bg #202020 solid_color' >/dev/null; sleep 0.2
 expect "... another colour at once" "$(colour 100,100)" "202020"
 m 'output HEADLESS-1 bg #ffffff solid_color' >/dev/null
+
+# the last pixels, which the layout's whole units do not reach at this scale (grim leaves them out too)
+expect "the background reaches the panel's last row and column" "$(./edges)" "1072x1448 right ffffff bottom ffffff"
+open_ full app App; m '[app_id="app"] fullscreen enable' >/dev/null; sleep 0.3
+expect "... behind a full-screen window too" "$(./edges)" "1072x1448 right ffffff bottom ffffff"
+closeall
+m 'output HEADLESS-1 scale 2' >/dev/null; sleep 0.2
+expect "... nothing changes at a whole scale" "$(./edges)" "1072x1448 right ffffff bottom ffffff"
+m 'output HEADLESS-1 scale 2.125' >/dev/null; sleep 0.2
 
 open_ lone app App
 expect "a lone window: told its tile first, draws once" "$(said lone)" "told $FULL tiled active,drew $FULL at 255,"

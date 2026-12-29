@@ -9,6 +9,6 @@ D=$(cd "$(dirname "$0")/.." && pwd)
 BIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 # swaymsg is Alpine's own: it only speaks the IPC protocol
 docker run --rm -v "$BIN":/sway-bin:ro -v "$D":/s:ro alpine:3.24 sh -c '
-apk add -q build-base pkgconf wayland-dev wayland-protocols sway jq grim basu cairo gdk-pixbuf json-c libevdev libinput \
+apk add -q build-base pkgconf wayland-dev wayland-protocols wlr-protocols sway jq grim basu cairo gdk-pixbuf json-c libevdev libinput \
     libxkbcommon linux-pam pango pcre2 libseat libdisplay-info xcb-util-wm xcb-util-renderutil xwayland lcms2 mesa-gles mesa-egl mesa-gbm eudev-libs >/dev/null
 SWAY=/sway-bin SWAYMSG=swaymsg sh /s/test/first-picture-run.sh'

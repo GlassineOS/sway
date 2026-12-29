@@ -224,6 +224,35 @@ void glassine_take_place(struct sway_container *standin, struct sway_view *view)
 }
 
 /* ---- a plain background ---------------------------------------------------- */
+/* A size in layout units is whole, so at a fractional scale it can end up to a unit before the
+ * panel does (1072x1448 at 2.1083: 508x686 units, 1071x1446 pixels), and nothing draws the rest:
+ * it stays black, or keeps what was there. One unit more where that is so and no other output
+ * begins there. */
+static void to_the_edge(struct sway_output *output, int *width, int *height)
+{
+	int pw, ph;
+	double scale = output->wlr_output->scale;
+	wlr_output_transformed_resolution(output->wlr_output, &pw, &ph);
+	bool right = lround(*width * scale) < pw, below = lround(*height * scale) < ph;
+	for (int i = 0; i < root->outputs->length; i++) {
+		struct sway_output *o = root->outputs->items[i];
+		if (o == output) continue;
+		if (o->lx >= output->lx + output->width) right = false;
+		if (o->ly >= output->ly + output->height) below = false;
+	}
+	*width += right;
+	*height += below;
+}
+
+void glassine_fullscreen_background(struct sway_output *output, int width, int height)
+{
+	struct wlr_scene_rect *bg = output->glassine_bg;
+	const float black[4] = { 0.f, 0.f, 0.f, 1.f };
+	to_the_edge(output, &width, &height);
+	wlr_scene_rect_set_color(output->fullscreen_background, bg && bg->node.enabled ? bg->color : black);
+	wlr_scene_rect_set_size(output->fullscreen_background, width, height);
+}
+
 void glassine_background(struct sway_output *output)
 {
 	const char *color = NULL;
@@ -252,5 +281,7 @@ void glassine_background(struct sway_output *output)
 	}
 	wlr_scene_node_set_enabled(&output->glassine_bg->node, true);
 	wlr_scene_rect_set_color(output->glassine_bg, rgba);
-	wlr_scene_rect_set_size(output->glassine_bg, output->width, output->height);
+	int width = output->width, height = output->height;
+	to_the_edge(output, &width, &height);
+	wlr_scene_rect_set_size(output->glassine_bg, width, height);
 }

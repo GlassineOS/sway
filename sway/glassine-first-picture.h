@@ -24,4 +24,6 @@ struct sway_workspace *glassine_next_take(struct sway_view *view);
 bool glassine_first_told(const struct sway_view *view, double width, double height);
 /* an output's plain background colour, drawn by sway itself */
 void glassine_background(struct sway_output *output);
+/* what lies behind a full-screen window: that colour (black without one), to the panel's last pixel */
+void glassine_fullscreen_background(struct sway_output *output, int width, int height);
 #endif
