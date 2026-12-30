@@ -59,12 +59,14 @@ architecture (as in CI); without it the container builds this tree. Logs go to
 `build-test/ink-popup/`.
 
 `content-hint-test.sh [SWAY]` runs too (Docker, as `ink-popup-test.sh`): the content hints of
-the ink protocol's version 4. This sway headless with the glassine-epd output,
+the ink protocol's versions 4 and 5. This sway headless with the glassine-epd output,
 `glassine-epd-sink.c` as the panel daemon and `content-hint-client.c` as the app: a commit said
 to be a page or a step of a movement has its kind and the window's place in its FRAME (also
 with the output turned), the commit after it says nothing and its FRAME is byte for byte as
 long as before version 4, an unknown value and a version 3 client say nothing, and a hint for
-a commit that changes nothing is not carried to the next one.
+a commit that changes nothing is not carried to the next one. Flash and ui are said too, and
+not by a version 4 client; where two commits of a surface, or of two surfaces, meet in one
+frame the stronger kind wins (flash, page, motion, ui).
 
 `handwriting-test.sh [SWAY]` runs too (Docker, as `ink-popup-test.sh`): the pen interface's
 global, its capabilities without the service, and with a stand-in service that the test
@@ -95,7 +97,9 @@ on panels of other sizes. This sway headless with `glassine-epd-sink.c` as the p
 and `epd-output-client.c` as the app: the mode, the size in mm and the daemon's buffers
 without and with `GLASSINE_EPD_SIZE` / `GLASSINE_EPD_MM` (values that aren't two positive
 numbers keep the default), and a fullscreen window at a fractional scale, whose whole buffer
-is handed to the daemon as it is, and one a row or a column short is composited. Logs go to
+is handed to the daemon as it is, and one a row or a column short is composited. The sink
+refuses what the daemon refuses (`-R`): a window whose memfd can be sealed is scanned out, one
+whose memfd can't, or whose pixels are XBGR, is composited and shown. Logs go to
 `build-test/epd-output/`.
 
 `output-density-test.sh` runs too (the host's C compiler): the output key, the person's

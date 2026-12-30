@@ -2,8 +2,15 @@
  * (app_id epd-output) with one buffer of BW x BH pixels, all mid grey, shown at the size the
  * compositor configures (wp_viewporter), as an app's buffer at a fractional scale is.
  * It takes fractional scales (wp_fractional_scale_v1), so it is configured in layout pixels.
- * epd-output-client BW BH: stays until killed. */
+ * epd-output-client BW BH [HOW]: stays until killed. HOW is what the buffer's file is:
+ *   sealable (default)  a memfd that allows sealing, unsealed
+ *   sealed              ... that the client sealed itself, for good
+ *   unsealable          a memfd made without MFD_ALLOW_SEALING
+ *   xbgr                sealable, but the pixels in XBGR8888
+ * Its rows are 64 bytes longer than the pixels, so the sink's BUF line tells the window's
+ * own buffer (scanned out) from one of sway's. */
 #define _GNU_SOURCE
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,8 +75,9 @@ static const struct wl_registry_listener reg_l = { .global = reg_global, .global
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	if (argc != 3)
+	if (argc < 3 || argc > 4)
 		return 2;
+	const char *how = argc > 3 ? argv[3] : "sealable";
 	bw = atoi(argv[1]), bh = atoi(argv[2]);
 	struct wl_display *dpy = wl_display_connect(NULL);
 	if (!dpy)
@@ -79,14 +87,18 @@ int main(int argc, char **argv)
 	if (!comp || !shm || !wm || !vpr || !fsm)
 		return 1;
 	xdg_wm_base_add_listener(wm, &wm_l, NULL);
-	int size = bw * bh * 4, fd = memfd_create("epd-output", MFD_CLOEXEC);
+	int stride = bw * 4 + 64, size = stride * bh;
+	int fd = memfd_create("epd-output", MFD_CLOEXEC | (strcmp(how, "unsealable") ? MFD_ALLOW_SEALING : 0));
 	if (fd < 0 || ftruncate(fd, size) < 0)
 		return 1;
+	if (!strcmp(how, "sealed") && fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_SEAL) < 0)
+		return 1;
 	uint32_t *px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-	for (int i = 0; i < bw * bh; i++)
+	for (int i = 0; i < size / 4; i++)
 		px[i] = 0xff808080u;
 	struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, size);
-	buf = wl_shm_pool_create_buffer(pool, 0, bw, bh, bw * 4, WL_SHM_FORMAT_XRGB8888);
+	buf = wl_shm_pool_create_buffer(pool, 0, bw, bh, stride,
+		strcmp(how, "xbgr") ? WL_SHM_FORMAT_XRGB8888 : WL_SHM_FORMAT_XBGR8888);
 	s = wl_compositor_create_surface(comp);
 	vp = wp_viewporter_get_viewport(vpr, s);
 	wp_fractional_scale_v1_add_listener(wp_fractional_scale_manager_v1_get_fractional_scale(fsm, s), &fs_l, NULL);

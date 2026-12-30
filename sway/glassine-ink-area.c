@@ -56,6 +56,10 @@
  * (glassine_ink_content_take, sway/desktop/output.c -> the glassine-epd backend's FRAME),
  * with the surface's place in the frame's buffer; then it is gone. A surface that is
  * not shown loses it.
+ * Version 5 adds two kinds: flash (a page, and the full refresh with it) and ui (the
+ * app's controls changed, no page). Where several commits meet in one frame, of one
+ * surface or of several, the strongest wins: flash, page, motion, ui. A commit that
+ * changes the picture and says nothing still takes back what its own surface said.
  * Nothing happens when glassine-epdd-desktop isn't there (O_NONBLOCK open fails). */
 #include <ctype.h>
 #include <math.h>
@@ -262,15 +266,32 @@ static void handle_surface_destroy(struct wl_listener *l, void *data)
 	ink_surf_free(i);
 }
 
+/* which kind wins where commits meet in one frame: the higher number (0: nothing) */
+static int content_rank(uint32_t k)
+{
+	switch (k) {
+	case GLASSINE_INK_SURFACE_V1_CONTENT_FLASH: return 4;
+	case GLASSINE_INK_SURFACE_V1_CONTENT_PAGE: return 3;
+	case GLASSINE_INK_SURFACE_V1_CONTENT_MOTION: return 2;
+	case GLASSINE_INK_SURFACE_V1_CONTENT_UI: return 1;
+	default: return 0;
+	}
+}
+
 /* the commit set_content was for is applied: its kind waits for the output's frame. A
- * commit without one that changes the picture says nothing, and takes back what an older
+ * weaker kind does not replace a stronger one that waits (a highlight right after a page
+ * turn leaves it a page). A commit without one that changes the picture says nothing, and takes back what an older
  * commit said if no frame showed that one yet (the frame shows the newer picture); one
  * that changes nothing (a frame callback asked for) leaves it */
 static void handle_surface_commit(struct wl_listener *l, void *data)
 {
 	struct ink_surf *i = wl_container_of(l, i, surface_commit);
-	if (i->content_next || pixman_region32_not_empty(&i->surface->buffer_damage)) {
-		i->content = i->content_next;
+	if (i->content_next) {
+		if (content_rank(i->content_next) > content_rank(i->content)) {
+			i->content = i->content_next;
+		}
+	} else if (pixman_region32_not_empty(&i->surface->buffer_damage)) {
+		i->content = 0;
 	}
 	i->content_next = 0;
 }
@@ -281,8 +302,12 @@ static void surf_set_content(struct wl_client *c, struct wl_resource *res, uint3
 	if (!i) {
 		return;
 	}
-	i->content_next = content == GLASSINE_INK_SURFACE_V1_CONTENT_PAGE ||
-		content == GLASSINE_INK_SURFACE_V1_CONTENT_MOTION ? content : 0;
+	/* flash and ui came with version 5: from an older object they are unknown values */
+	if (wl_resource_get_version(res) < GLASSINE_INK_SURFACE_V1_CONTENT_FLASH_SINCE_VERSION &&
+			content > GLASSINE_INK_SURFACE_V1_CONTENT_MOTION) {
+		content = 0;
+	}
+	i->content_next = content_rank(content) ? content : 0;
 }
 
 struct said { struct wlr_surface *s; struct wlr_box b; bool found; };
@@ -326,7 +351,8 @@ uint32_t glassine_ink_content_take(struct sway_output *output, struct wlr_box *b
 		if (!f.found) {
 			continue;
 		}
-		/* several surfaces in one frame: a page wins (the frame is then exact), over the area of all */
+		/* several surfaces in one frame: the strongest kind wins, over the area of all (the
+		 * frame's damage must reach into it, and it must hold what each of them said) */
 		if (!kind) {
 			un = in;
 		} else {
@@ -336,7 +362,7 @@ uint32_t glassine_ink_content_take(struct sway_output *output, struct wlr_box *b
 			un.y = un.y < in.y ? un.y : in.y;
 			un.width = x1 - un.x, un.height = y1 - un.y;
 		}
-		if (!kind || k == GLASSINE_INK_SURFACE_V1_CONTENT_PAGE) {
+		if (content_rank(k) > content_rank(kind)) {
 			kind = k;
 		}
 	}
@@ -874,7 +900,7 @@ void glassine_ink_init(struct wl_display *display)
 {
 	wl_list_init(&ink_surfs);
 	wl_list_init(&all_brushes);
-	wl_global_create(display, &glassine_ink_manager_v1_interface, 4, NULL, mgr_bind);     /* binds at the client's version (<= 4) */
+	wl_global_create(display, &glassine_ink_manager_v1_interface, 5, NULL, mgr_bind);     /* binds at the client's version (<= 5) */
 }
 struct walk { struct item it[MAXB]; int n; };
 
