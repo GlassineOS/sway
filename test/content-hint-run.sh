@@ -3,7 +3,7 @@
 # EPD-1 is 800x600 at scale 2 (layout 400x300); the app's window floats at 20,30 and is
 # 100x60: 200x120+40+60 in the frame's buffer.
 # The cases, each run with the output as it is and turned by 90 degrees:
-#  1  the global is version 4; HELLO says the frames carry hints
+#  1  the global is version 5; HELLO says the frames carry hints
 #  2  a commit said to be a page: its FRAME says page, at the window's place (the same
 #     rect as the damage of a commit that repaints the whole window)
 #  3  the next commit, with nothing said: a FRAME as before version 4 (stride 0, no
@@ -14,7 +14,13 @@
 #     damage says nothing (the hint was that commit's)
 #  7  a page whose commit damages a small part: the FRAME's damage is that part, the
 #     place said is the window
-#  8  a client bound at version 3 (no set_content): its frames say nothing
+#  8  flash and ui: their FRAMEs say so
+#  9  a client bound at version 3 (no set_content): its frames say nothing
+# 10  a client bound at version 4: page and motion are said, 3 and 4 say nothing
+# 11  two commits of a surface in one output frame: the stronger kind wins (flash, page,
+#     motion, ui), a repaint that says nothing takes back, a commit without damage does not
+# 12  two surfaces (the window and a subsurface) in one output frame: the stronger kind
+#     wins, over the place of both
 set -eu
 apk add -q build-base meson ninja pkgconf basu-dev cairo-dev eudev-dev gdk-pixbuf-dev json-c-dev libevdev-dev \
     libinput-dev libxkbcommon-dev linux-pam-dev pango-dev pcre2-dev wayland-dev wayland-protocols curl \
@@ -97,11 +103,11 @@ plain() { new | awk '/^  LEN/ { split($3, b, "="); split($4, r, "="); split($5, 
 
 cases() {
     T=$1
-    run $T "$2" 4
+    run $T "$2" 5
     i=0
     while ! grep -q "^ready" /out/client-$T.log && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     grep -q "^ready" /out/client-$T.log || { bad "$T: the client did not start"; tail -5 /out/sway-$T.log /out/client-$T.log; chown -R "$HOST_UID" /out; exit 1; }
-    grep -q "^ink version 4" /out/client-$T.log && ok "$T: the ink global is version 4" || bad "$T: the ink global's version: $(grep 'ink version' /out/client-$T.log)"
+    grep -q "^ink version 5" /out/client-$T.log && ok "$T: the ink global is version 5" || bad "$T: the ink global's version: $(grep 'ink version' /out/client-$T.log)"
     send $T "win 100 60"
     caps=$(awk '/^HELLO/ { print $3 }' $L | tail -1)
     [ $(( 0x${caps:-0} & 16 )) -eq 16 ] && ok "$T: HELLO says the frames carry hints (caps $caps)" || bad "$T: HELLO caps '$caps' lack the hint bit"
@@ -115,6 +121,10 @@ cases() {
     [ "$(dmg)" = "$WIN" ] && plain && ok "$T: the commit after it says nothing" || { bad "$T: the commit after a page"; new; }
     send $T "paint 0 0 100 60 motion"
     [ "$(said)" = "kind=2 at=$WIN" ] && ok "$T: motion: said with its FRAME" || { bad "$T: motion: said '$(said)'"; new; }
+    for k in flash:3 ui:4; do
+        send $T "paint 0 0 100 60 ${k%:*}"
+        [ "$(said)" = "kind=${k#*:} at=$WIN" ] && ok "$T: ${k%:*}: said with its FRAME" || { bad "$T: ${k%:*}: said '$(said)'"; new; }
+    done
     send $T "paint 0 0 100 60 7"
     [ "$(dmg)" = "$WIN" ] && plain && ok "$T: an unknown value says nothing" || { bad "$T: an unknown value"; new; }
     send $T "say page"
@@ -128,6 +138,51 @@ cases() {
 }
 cases normal normal
 cases turned 90
+
+# NAME COMMAND WANT-KIND(0: nothing) PLACE: one FRAME, saying that
+one() {
+    send $1 "$2"
+    f=$(new | grep -c '^FRAME' || true)
+    if [ "$3" = 0 ]; then want=""; else want="kind=$3 at=$4"; fi
+    [ "$f" = 1 ] && [ "$(said)" = "$want" ] && ok "$1: $2: ${want:-nothing said}" ||
+        { bad "$1: $2: $f frames, said '$(said)', expected '$want'"; new; }
+}
+started() {
+    i=0
+    while ! grep -q "^ready" /out/client-$1.log && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+}
+
+run meet normal 5
+started meet
+send meet "win 100 60"
+W=200x120+40+60
+# the strongest first: flash (3), page (1), motion (2), ui (4)
+for c in "page flash 3" "flash page 3" "flash ui 3" "motion page 1" "page motion 1" "page ui 1" "ui page 1" \
+        "motion ui 2" "ui motion 2" "ui ui 4" "none ui 4" "page none 0" "flash none 0"; do
+    set -- $c
+    one meet "twice $1 $2" $3 $W
+done
+one meet "then flash" 3 $W
+one meet "then ui" 4 $W
+# a subsurface right of the window: 40x40+260+60 in the buffer, with the window 260x120+40+60
+send meet "sub 110 0 20 20"
+U=260x120+40+60
+for c in "flash page 3" "page flash 3" "page motion 1" "motion page 1" "motion ui 2" "ui motion 2" "ui flash 3" "ui page 1"; do
+    set -- $c
+    one meet "pair $1 $2" $3 $U
+done
+one meet "pair ui none" 4 $W
+one meet "pair none ui" 4 40x40+260+60
+stop
+
+run v4 normal 4
+started v4
+send v4 "win 100 60"
+for c in "page 1" "flash 0" "motion 2" "ui 0"; do
+    set -- $c
+    one v4 "paint 0 0 100 60 $1" $2 200x120+40+60
+done
+stop
 
 run v3 normal 3
 i=0

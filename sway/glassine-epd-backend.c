@@ -44,7 +44,8 @@
  * Content hints (GLASSINE_EPD_CAP_HINT): what an app said a commit of its
  * surface is (glassine_ink_surface_v1.set_content) goes with the FRAME of the
  * output commit that shows it: the kind in FRAME's stride, the surface's place
- * as one more rect. Only that commit's own FRAME carries it, and only if its
+ * as one more rect. The kind is handed on as it is (page, motion, flash, ui):
+ * what it means is the daemon's to decide. Only that commit's own FRAME carries it, and only if its
  * damage reaches into that place; the true frames, the whole-picture resends
  * and a reconnect never do. */
 #define _GNU_SOURCE
@@ -578,7 +579,7 @@ void glassine_epd_output_hint(struct wlr_output *wo, uint32_t kind, const struct
 {
     if (wo->impl != &output_impl && wo->impl != &output_impl_swcursor) return;
     struct epd_output *o = wl_container_of(wo, o, base);
-    o->hint = box && (kind == GLASSINE_EPD_HINT_PAGE || kind == GLASSINE_EPD_HINT_MOTION) ? kind : 0;
+    o->hint = box && kind >= GLASSINE_EPD_HINT_PAGE && kind <= GLASSINE_EPD_HINT_UI ? kind : 0;
     if (o->hint) o->hint_box = *box;
 }
 

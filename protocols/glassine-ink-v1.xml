@@ -18,7 +18,7 @@
     watching the frames.
   </description>
 
-  <interface name="glassine_ink_manager_v1" version="4">
+  <interface name="glassine_ink_manager_v1" version="5">
     <request name="destroy" type="destructor"/>
 
     <request name="get_ink_surface">
@@ -53,7 +53,7 @@
     </request>
   </interface>
 
-  <interface name="glassine_ink_surface_v1" version="4">
+  <interface name="glassine_ink_surface_v1" version="5">
     <request name="destroy" type="destructor">
       <description summary="back to the window's default (its per-app setting)"/>
     </request>
@@ -121,6 +121,8 @@
       <entry name="none" value="0" summary="nothing said: the panel decides as for any surface"/>
       <entry name="page" value="1" summary="the commit replaces what the surface showed there: a new page, complete"/>
       <entry name="motion" value="2" summary="the commit is one step of a movement the app drives (a drag, a scroll)"/>
+      <entry name="flash" value="3" since="5" summary="a page, and the panel is to clear what earlier pages left"/>
+      <entry name="ui" value="4" since="5" summary="a part of the app's own controls changed (a menu, a highlight): no page"/>
     </enum>
 
     <request name="set_content" since="4">
@@ -142,6 +144,20 @@
         first commit without motion arrives on the surface, or when no more
         come.
 
+        (Where the person's settings choose how this app's pages turn, that
+        holds for a page and a flash too: a black and white step first, say,
+        and the exact greys right behind it.)
+
+        flash (since version 5): as page, and the app asks for the full
+        refresh that clears the traces of earlier pages, now. An app that
+        counts its pages itself sends it for every Nth. The panel's own count
+        starts again from here.
+
+        ui (since version 5): the app's controls changed, not its page: a
+        menu opened or closed, a button or a word was highlighted. However
+        large, it is no movement, does not count as a page, and brings no
+        full refresh.
+
         none, and every value this version does not know: as without the
         request. A hint is advice: a compositor or panel that cannot follow
         it shows the commit as any other.
@@ -150,7 +166,7 @@
     </request>
   </interface>
 
-  <interface name="glassine_ink_brush_v1" version="4">
+  <interface name="glassine_ink_brush_v1" version="5">
     <description summary="a declarative pen-preview brush">
       Limits (a protocol error past them): tip size 1..64 px, 1..16 variants,
       at most 8 brushes per client in use at once (selected on a surface).
