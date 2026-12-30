@@ -6,6 +6,9 @@
 #  4  a fullscreen window at a fractional scale: a whole buffer is handed to the daemon as it
 #     is; one a row or a column short is composited, so every buffer the daemon gets is the
 #     whole mode, and shows the window
+#  5  the sink refuses what the daemon refuses (-R): a window whose memfd allows sealing
+#     (unsealed, or sealed by the client) is scanned out; one whose memfd does not, or whose
+#     pixels are not XRGB/ARGB, is composited and shown
 set -eu
 apk add -q build-base meson ninja pkgconf basu-dev cairo-dev eudev-dev gdk-pixbuf-dev json-c-dev libevdev-dev \
     libinput-dev libxkbcommon-dev linux-pam-dev pango-dev pcre2-dev wayland-dev wayland-protocols curl \
@@ -45,7 +48,7 @@ bad() { echo "FAIL: $1"; FAIL=1; }
 run() {
     mkdir -p /out/$1
     L=/out/$1/sink.log
-    /tmp/sink -s $S -o /out/$1 > $L 2>&1 &
+    /tmp/sink -R -s $S -o /out/$1 > $L 2>&1 &
     SK=$!
     sleep 0.3
     printf 'output EPD-1 scale 1.6 bg #ffffff solid_color\noutput HEADLESS-1 disable\ndefault_border none\n' >/tmp/sway.conf
@@ -80,18 +83,21 @@ reports mm-one-number 1072x1448 91 1072x1448 157x209
 reports mm-zero 1072x1448 0x122 1072x1448 157x209
 reports mm-words 1072x1448 small 1072x1448 157x209
 
-# NAME BW BH: a fullscreen window with a buffer of BW x BH on a 1072x1448 panel, at 1.6 (670x905
+# NAME BW BH [HOW]: a fullscreen window with a buffer of BW x BH on a 1072x1448 panel, at 1.6 (670x905
 # layout px: the window covers the panel exactly, so sway offers its buffer itself to the output)
 window() {
     run "$1" 1072x1448 91x122
-    WAYLAND_DISPLAY=wayland-1 /tmp/client "$2" "$3" >/out/$1/client.log 2>&1 &
+    WAYLAND_DISPLAY=wayland-1 /tmp/client "$2" "$3" ${4:-} >/out/$1/client.log 2>&1 &
     CL=$!
     sleep 2
     grep -q '^shown .* as 670x905' /out/$1/client.log || { bad "$1: the client did not show its window"; cat /out/$1/client.log; }
     # the middle pixel of the last frame: the window's grey
     mid=$(tail -c +"$(($(head -n 1 /out/$1/last.ppm | wc -c) + (724 * 1072 + 536) * 3 + 1))" /out/$1/last.ppm | head -c 3 | od -An -tx1 | tr -d ' \n')
     [ "$mid" = 808080 ] && ok "$1: the last frame shows the window" || bad "$1: the middle of the last frame is '$mid', not the window's 808080"
+    grep -q '^REFUSED' $L && bad "$1: the daemon refused a buffer: $(grep '^REFUSED' $L | head -n 1)" || ok "$1: the daemon took every buffer"
 }
+# the window's own buffer (its rows are 64 bytes longer than 1072 pixels) reached the daemon
+scanned() { grep -q '^BUF .* 1072x1448 stride 4352 ' $L; }
 done_() {
     kill $CL 2>/dev/null || true
     wait $CL 2>/dev/null || true
@@ -99,9 +105,17 @@ done_() {
 }
 # the control: a whole buffer is handed to the daemon as it is, a second one of its buffers
 window exact 1072 1448
-[ "$(awk '/^BUF/' $L | wc -l)" -ge 2 ] && [ "$(buffers)" = "1072x1448 " ] &&
+scanned && [ "$(buffers)" = "1072x1448 " ] &&
     ok "exact: the window's own buffer is handed on" || bad "exact: no scan-out, so the cases below would show nothing: $(grep ^BUF $L)"
 done_
+window sealed 1072 1448 sealed
+scanned && ok "sealed: the window's own buffer is handed on" || bad "sealed: no scan-out: $(grep ^BUF $L)"
+done_
+for how in unsealable xbgr; do
+    window $how 1072 1448 $how
+    scanned && bad "$how: the window's own buffer went to the daemon" || ok "$how: the window is composited"
+    done_
+done
 for c in "row-short 1072 1447" "column-short 1071 1448"; do
     set -- $c
     window "$1" "$2" "$3"

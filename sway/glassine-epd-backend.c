@@ -51,6 +51,7 @@
 #define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -526,6 +527,26 @@ static bool importable_dmabuf(struct epd_backend *be, struct wlr_buffer *b)
            d.width == be->w && d.height == be->h;
 }
 
+/* an shm buffer glassine-epdd-desktop takes. It refuses one whose file it can't keep from
+ * shrinking under its mapping (a client's memfd made without MFD_ALLOW_SEALING, a
+ * shm_open file) or whose pixels it can't read, yet still answers its frames: the old
+ * picture would stay on the panel. So such a client buffer is not scanned out. A file that
+ * only allows the seal is fine: the daemon adds it (and needs a writable fd for that). We
+ * only look, a test must not change a client's file. Our own swapchain's memfds pass
+ * (wlroots 0009) */
+static bool sendable_shm(const struct wlr_shm_attributes *a)
+{
+    if ((a->format != DRM_FORMAT_XRGB8888 && a->format != DRM_FORMAT_ARGB8888) ||
+        a->stride < a->width * 4 || a->stride > a->width * 16)
+        return false;
+    int seals = fcntl(a->fd, F_GET_SEALS);
+    if (seals < 0) return false;                        /* not a memfd */
+    if (seals & F_SEAL_SHRINK) return true;
+    if (seals & F_SEAL_SEAL) return false;
+    int fl = fcntl(a->fd, F_GETFL);
+    return fl >= 0 && (fl & O_ACCMODE) == O_RDWR;
+}
+
 static const struct wlr_drm_format_set *output_formats(struct wlr_output *wo, uint32_t caps)
 {
     struct epd_output *o = wl_container_of(wo, o, base);
@@ -557,7 +578,8 @@ static bool output_test(struct wlr_output *wo, const struct wlr_output_state *st
      * scan-out (a fullscreen window) is refused, and the scene composites it
      * into one of ours instead */
     struct wlr_shm_attributes a;
-    if (st->committed & WLR_OUTPUT_STATE_BUFFER && !wlr_buffer_get_shm(st->buffer, &a) && !importable_dmabuf(o->be, st->buffer))
+    if (st->committed & WLR_OUTPUT_STATE_BUFFER &&
+        !(wlr_buffer_get_shm(st->buffer, &a) ? sendable_shm(&a) : importable_dmabuf(o->be, st->buffer)))
         return false;
     /* and only whole pictures: at a fractional scale a fullscreen window's buffer can be a
      * row or a column short of the panel (1072x1447 of 1448), glassine-epdd-desktop refuses

@@ -97,7 +97,9 @@ on panels of other sizes. This sway headless with `glassine-epd-sink.c` as the p
 and `epd-output-client.c` as the app: the mode, the size in mm and the daemon's buffers
 without and with `GLASSINE_EPD_SIZE` / `GLASSINE_EPD_MM` (values that aren't two positive
 numbers keep the default), and a fullscreen window at a fractional scale, whose whole buffer
-is handed to the daemon as it is, and one a row or a column short is composited. Logs go to
+is handed to the daemon as it is, and one a row or a column short is composited. The sink
+refuses what the daemon refuses (`-R`): a window whose memfd can be sealed is scanned out, one
+whose memfd can't, or whose pixels are XBGR, is composited and shown. Logs go to
 `build-test/epd-output/`.
 
 `output-density-test.sh` runs too (the host's C compiler): the output key, the person's

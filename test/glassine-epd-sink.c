@@ -5,6 +5,8 @@
  * glassine-epd-sink [-s SOCK] [-d DELAY_MS] [-o DIR] [-n FRAMES]
  * -o DIR: DIR/frame-SEQ.ppm for every frame (and DIR/last.ppm)
  * -n N: exit after N frames (0: run until killed)
+ * -R: refuse shm buffers as the daemon does (GlassineOS/epd epd-wl.c: format, stride,
+ *     fd_refuse): a REFUSED line, the buffer is not mapped, its frames are answered unread
  * For a GLES grey sway:
  * -g GAMMA: after HELLO, a gamma table for its GPU (LUT; 1: the identity)
  * -b T: after HELLO, a BAND message of T (what an older daemon's dead band sent; sway drops it),
@@ -16,6 +18,7 @@
  * DIR/last.pgm is the newest one */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/dma-buf.h>
 #include <math.h>
 #include <poll.h>
@@ -26,6 +29,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -112,6 +116,20 @@ static void r8_frame(const struct glassine_epd_msg *m, int i, const char *dir, d
     }
 }
 
+/* -R: what the daemon says against an shm buffer (NULL: it takes it) */
+static const char *refuse(const struct glassine_epd_msg *m, int fd)
+{
+    struct stat st;
+    size_t need = (size_t)m->offset + (size_t)m->stride * m->height;
+    if (m->format != 0x34325258u && m->format != 0x34325241u) return "format";  /* XR24, AR24 */
+    if (m->stride < m->width * 4 || m->stride > 16 * m->width) return "stride";
+    int seals = fcntl(fd, F_GET_SEALS);
+    if (seals < 0) return "not a memfd";
+    if (!(seals & F_SEAL_SHRINK) && fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK) < 0) return "can't be sealed";
+    if (fstat(fd, &st)) return "fstat failed";
+    return st.st_size >= 0 && (size_t)st.st_size >= need ? NULL : "file smaller than the buffer";
+}
+
 static void send_band(int fd, int t, int quiet)
 {
     struct glassine_epd_msg m = { .type = GLASSINE_EPD_BAND, .seq = (uint32_t)t, .width = (uint32_t)quiet };
@@ -123,11 +141,12 @@ int main(int argc, char **argv)
     double gamma = 0;
     int band_t = 0, band_q = 125, change_at = 0, change_t = 0;
     const char *sock = GLASSINE_EPD_SOCK, *dir = NULL;
-    int delay = 0, maxf = 0, keep = 0, c;
-    while ((c = getopt(argc, argv, "s:d:o:n:g:b:q:c:k:")) != -1) {
+    int delay = 0, maxf = 0, keep = 0, strict = 0, c;
+    while ((c = getopt(argc, argv, "s:d:o:n:g:b:q:c:k:R")) != -1) {
         if (c == 's') sock = optarg;
         else if (c == 'd') delay = atoi(optarg);
         else if (c == 'k') keep = atoi(optarg);
+        else if (c == 'R') strict = 1;
         else if (c == 'o') dir = optarg;
         else if (c == 'n') maxf = atoi(optarg);
         else if (c == 'g') gamma = atof(optarg);
@@ -194,6 +213,13 @@ int main(int argc, char **argv)
                 if (i < 0) for (i = 0; i < MAXBUF && bufs[i].map; i++) ;
                 if (i == MAXBUF || rfd < 0) { printf("BUF %u: no slot/fd\n", m.id); if (rfd >= 0) close(rfd); continue; }
                 if (bufs[i].map) { munmap(bufs[i].map, bufs[i].len); if (bufs[i].fd >= 0) close(bufs[i].fd); }
+                const char *why = strict && m.type == GLASSINE_EPD_BUF ? refuse(&m, rfd) : NULL;
+                if (why) {
+                    printf("REFUSED %u %ux%u stride %u: %s\n", m.id, m.width, m.height, m.stride, why);
+                    close(rfd);
+                    bufs[i].map = NULL;
+                    continue;
+                }
                 size_t len = (size_t)m.offset + (size_t)m.stride * m.height;
                 uint8_t *p = mmap(NULL, len, PROT_READ, MAP_SHARED, rfd, 0);
                 bufs[i].fd = m.type == GLASSINE_EPD_DMABUF ? rfd : -1;
